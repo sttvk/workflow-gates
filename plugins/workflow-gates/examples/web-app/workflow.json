@@ -1,0 +1,43 @@
+{
+  "_about": "A made-up example: a TypeScript web app with a server, a browser front end and shared code. Options left out keep their defaults (see templates/workflow.json).",
+
+  "projectName": "web-app",
+  "mainBranch": "main",
+  "projectDocs": ["docs/PRODUCT.md", "docs/ARCHITECTURE.md"],
+  "extraGatePaths": ["scripts/deploy/"],
+  "tddSkill": null,
+
+  "code": {
+    "extensions": ["ts", "tsx", "js", "jsx", "mjs", "cjs"],
+    "alsoGuarded": ["sh"]
+  },
+  "tests": {
+    "patterns": ["\\.(test|spec)\\.tsx?$"],
+    "folders": ["tests"],
+    "folderSuffixes": []
+  },
+  "testCommand": "npm test",
+  "stopTestCommand": "npm run test:unit",
+  "staticChecks": { "npmScripts": ["typecheck", "lint"], "commands": [] },
+
+  "smallChanges": { "prefixes": ["fix/", "chore/"], "autoApprove": false, "maxFiles": 5, "maxLines": 80 },
+
+  "structure": {
+    "codeFolders": ["src/server/", "src/web/", "src/shared/", "tests/"],
+    "codeFiles": ["vite.config.ts", "vitest.config.ts"],
+    "importRules": [
+      {
+        "from": "src/shared/",
+        "why": "Shared code runs on both sides, so it may not depend on either (docs/ARCHITECTURE.md).",
+        "deny": ["src/server/", "src/web/"]
+      },
+      {
+        "from": "src/web/",
+        "why": "The browser talks to the server over HTTP only, never by importing server code.",
+        "deny": ["src/server/"]
+      }
+    ]
+  },
+
+  "ownerDecisions": "Some questions belong to the owner, who makes business decisions only: pricing and plans; adding, dropping or changing a user story; how the app looks and behaves for users; what personal data is stored, for how long, or where it goes; new paid services or other costs. Tag each such question [owner-decision] and give the question in plain words, 2-3 options, your recommendation, and the cost or revenue impact in one line. Everything technical is your call."
+}

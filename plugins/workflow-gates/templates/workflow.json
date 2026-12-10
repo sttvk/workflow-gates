@@ -1,0 +1,281 @@
+{
+  "_about": "workflow-gates config. Every option is shown with its default; delete any you don't change. Keys starting with _ are comments.",
+  "_projectName": "Shown in the rules and used for the default worktrees folder. Default: the main checkout's folder name.",
+  "projectName": null,
+  "_mainBranch": "The branch only reviewed code may reach.",
+  "mainBranch": "main",
+  "_specsDir": "Specs live at <specsDir>/<feature>.md, tickets at <specsDir>/<feature>/tickets/NN-slug.md.",
+  "specsDir": "specs",
+  "_ticketSeparator": "Ticket branches are named <feature><ticketSeparator><NN>, e.g. feat/engine--01.",
+  "ticketSeparator": "--",
+  "_worktreesDir": "Where agents create worktrees, relative to the main checkout. Default: ../<projectName>-worktrees.",
+  "worktreesDir": null,
+  "_recordsPrefix": "Reviews, approvals and test records go to .git/<recordsPrefix>-reviews, -approvals and -state.",
+  "recordsPrefix": "workflow",
+  "_reviewerEnv": "Variable the review scripts set for headless reviewers. Agents may not mention it.",
+  "reviewerEnv": "WORKFLOW_REVIEWER",
+  "_bypassEnv": "Reserved bypass variable name. Nothing honours it; agents are blocked from mentioning it.",
+  "bypassEnv": "WORKFLOW_REVIEW_BYPASS",
+  "_stagingDir": "Where gate changes are proposed (Write tool only; no shell command may touch it).",
+  "stagingDir": "gate-staging",
+  "_rulesDocs": "The agents' rulebook files besides every CLAUDE.md and .mcp.json. Gate files.",
+  "rulesDocs": [
+    "docs/WORKFLOW.md"
+  ],
+  "_extraGatePaths": "More project files or folders that only change through the gate review (e.g. \"scripts/ci/\").",
+  "extraGatePaths": [],
+  "_protectedPaths": "Absolute paths outside the project agents may not change, e.g. the plugin's source folder. ~ allowed.",
+  "protectedPaths": [],
+  "_projectDocs": "Docs agents and reviewers read before planning or building (e.g. PRD.md).",
+  "projectDocs": [],
+  "_tddSkill": "Optional skill the implementer uses for test-first work, e.g. \"/tdd\". null: plain red-green-refactor.",
+  "tddSkill": null,
+  "_code": "extensions: source code (tests are found among these). alsoGuarded: scripts that are gated but not code. guardedConfig: regexes (case-insensitive, repo-relative paths) for project/test config that is gated.",
+  "code": {
+    "extensions": [
+      "ts",
+      "tsx",
+      "js",
+      "jsx",
+      "mjs",
+      "cjs",
+      "py",
+      "cs",
+      "fs",
+      "go",
+      "rs",
+      "java",
+      "kt",
+      "kts",
+      "scala",
+      "rb",
+      "php",
+      "swift",
+      "c",
+      "h",
+      "cc",
+      "cpp",
+      "hpp",
+      "m",
+      "mm",
+      "dart",
+      "lua",
+      "ex",
+      "exs",
+      "vue",
+      "svelte"
+    ],
+    "alsoGuarded": [
+      "sh",
+      "bash",
+      "zsh",
+      "ps1",
+      "psm1",
+      "bat",
+      "cmd"
+    ],
+    "guardedConfig": [
+      "(^|/)(package(-lock)?\\.json|pnpm-lock\\.yaml|yarn\\.lock|\\.npmrc)$",
+      "(^|/)tsconfig[\\w.-]*\\.json$",
+      "(^|/)(vitest|jest|vite|webpack|rollup|babel|eslint|prettier)\\.config\\.\\w+$",
+      "(^|/)\\.(eslintrc|babelrc|prettierrc)[\\w.]*$",
+      "(^|/)[\\w.-]+\\.(csproj|fsproj|sln|slnx)$",
+      "(^|/)Directory\\.Build\\.\\w+$",
+      "(^|/)(pyproject\\.toml|setup\\.cfg|pytest\\.ini|tox\\.ini|requirements[\\w.-]*\\.txt)$",
+      "(^|/)(go\\.(mod|sum)|Cargo\\.(toml|lock)|Gemfile(\\.lock)?|pom\\.xml|build\\.gradle(\\.kts)?|settings\\.gradle(\\.kts)?)$",
+      "(^|/)(Makefile|Dockerfile|manifest\\.ya?ml)$"
+    ]
+  },
+  "_tests": "A code file is a test when it matches one of 'patterns' or sits in a folder named in 'folders' or ending with one of 'folderSuffixes'. firstForConfig: also make project/test config edits wait for a changed test (default false: only code and scripts do).",
+  "tests": {
+    "patterns": [
+      "\\.(test|spec)\\.[^/]+$",
+      "(^|/)test_[^/]+\\.py$",
+      "_test\\.(go|py)$"
+    ],
+    "folders": [
+      "tests",
+      "test",
+      "__tests__",
+      "spec"
+    ],
+    "folderSuffixes": [
+      ".tests"
+    ],
+    "firstForConfig": false
+  },
+  "_testCommand": "Command that runs the tests. null: detect npm test, dotnet test, go test, cargo test or pytest.",
+  "testCommand": null,
+  "_stopTestCommand": "What agents run before they may finish (the tests-green gate), e.g. a fast unit-test subset. null: testCommand. The code review always runs testCommand, the full suite.",
+  "stopTestCommand": null,
+  "_reuseReviewsAfterRebase": "After a rebase onto main, keep each AI reviewer's pass when the branch's own change, the spec, ticket and docs, and the reviewer's prompt are all unchanged. Tests and static checks always run again, and main still needs a fresh receipt.",
+  "reuseReviewsAfterRebase": true,
+  "_smallChanges": "The small-change lane for bug fixes, dependency or config updates and small internal changes: a branch starting with one of prefixes needs a short note (<specsDir>/<branch>.md with these sections) instead of a spec and tickets. autoApprove false: the owner types approve <branch> after the note review; true: the passing note review is the approval (the owner can still revoke). The code review fails a small change over maxFiles files or maxLines changed lines, not counting tests and files matching uncounted (lockfiles). prefixes []: no lane.",
+  "smallChanges": {
+    "prefixes": [
+      "fix/",
+      "chore/"
+    ],
+    "autoApprove": false,
+    "maxFiles": 5,
+    "maxLines": 80,
+    "uncounted": [
+      "(^|/)(package-lock\\.json|npm-shrinkwrap\\.json|pnpm-lock\\.yaml|yarn\\.lock|Cargo\\.lock|go\\.sum|Gemfile\\.lock|poetry\\.lock|composer\\.lock|packages\\.lock\\.json)$"
+    ],
+    "sections": [
+      "Problem",
+      "Change",
+      "How it is tested"
+    ]
+  },
+  "_staticChecks": "Run before the AI reviewers. npmScripts run only when package.json defines them; commands: [{\"name\": \"...\", \"command\": \"...\"}] always run.",
+  "staticChecks": {
+    "npmScripts": [
+      "typecheck",
+      "lint"
+    ],
+    "commands": []
+  },
+  "_structure": "codeFolders: allowed folders for code (empty: no rule). codeFiles: allowed single files. importRules: [{\"from\": \"src/core/\", \"deny\": [\"src/web/\"], \"why\": \"...\"}]. specSections: headings every spec needs.",
+  "structure": {
+    "codeFolders": [],
+    "codeFiles": [],
+    "importRules": [],
+    "specSections": [
+      "Problem Statement",
+      "Solution",
+      "User Stories",
+      "Implementation Decisions",
+      "Testing Decisions",
+      "Out of Scope",
+      "Owner Decisions"
+    ]
+  },
+  "_agents": "The full allow-list of subagent types and the model each must run on (null: its own default). The plugin's agents also match as workflow-gates:<name>.",
+  "agents": {
+    "planner": "opus",
+    "gate-engineer": "opus",
+    "implementer": "sonnet",
+    "operator": "haiku",
+    "Explore": null,
+    "Plan": null,
+    "claude-code-guide": null,
+    "web-fetch": null
+  },
+  "_ownerDecisions": "What reviewers must escalate to the owner instead of deciding.",
+  "ownerDecisions": "Some questions belong to the owner, who makes business decisions only and never reads code, specs or files: pricing, tiers and licensing; adding, dropping or changing a user story; how the product behaves as customers see it; what data is stored, for how long, or where it goes; new paid services or other costs; and contradictions between the project docs. Tag each such question [owner-decision] and give: the question in plain business words, 2-3 options, your recommendation, and the cost or revenue impact in one line. Decisions already recorded in the spec's Owner Decisions section are settled: don't raise them again. Everything technical is your call; never escalate it.",
+  "_review": "reviewers: the code reviewers review-worktree.mjs runs, each a separate read-only Claude session (name, model, skill or instructions, focus, rating, blocking, optional paths to run only when those folders change, optional advisory: true so its findings never block, only its owner decisions do). specReviewers: design reviewers that read a feature's spec beside the spec reviewer (same fields; small-change notes skip them). fixRounds: in a fix round, a reviewer that passed is not run again when the fix since its last real run is at most maxLines lines in files it already reviewed; alwaysRerun names reviewers that run every round; maxLines 0 turns this off. plan: the spec, note (small changes), tickets and gates reviewers. Text may use {spec}, {tickets}, {ticket}, {docs}.",
+  "review": {
+    "reviewers": [
+      {
+        "name": "correctness",
+        "model": "sonnet",
+        "skill": null,
+        "instructions": "Read the project's docs first ({docs}). Look for correctness bugs, weak or missing tests, and anything that doesn't do what the ticket and spec ask.",
+        "focus": "the ticket at {ticket}, the spec at {spec}, test quality, and correctness bugs",
+        "rating": "Tag every finding [critical], [major] or [minor]. Critical means: the change fails the ticket's or spec's main purpose, has a bug that would cause real harm in normal use, loses data, or has a security hole. Edge cases with limited impact are major, not critical.",
+        "blocking": "the number of [critical] findings"
+      },
+      {
+        "name": "security",
+        "model": "opus",
+        "skill": null,
+        "instructions": "Look for security vulnerabilities this change introduces or exposes: injection, broken authentication or authorisation, secrets in code or logs, unsafe handling of input, files or network data, and risky dependencies. Do not write any files.",
+        "focus": "security vulnerabilities introduced or exposed by these changes",
+        "rating": "Give each finding a severity (critical, high, medium, low) and say whether it is confirmed or needs validation.",
+        "blocking": "the number of confirmed findings with severity high or critical"
+      },
+      {
+        "name": "architecture",
+        "model": "sonnet",
+        "skill": null,
+        "instructions": "Read the project's CLAUDE.md, its docs ({docs}) and docs/decisions/ if it exists. They describe the architecture this code must follow: where code lives, which parts may depend on which, the patterns the project uses, and its Must rules. Check that the change fits them: new code in the right place, no dependency the documents rule out, the project's existing patterns reused instead of a second way of doing the same thing, and no recorded decision silently reversed. Folder layout and import rules from .claude/workflow.json are already checked by a script; don't repeat them. If the documents say nothing about something, it is not a finding.",
+        "focus": "fit with the documented architecture, patterns, decisions and Must rules",
+        "rating": "Tag [blocking] only a finding that breaks something the documents state, and quote the line you rely on. Everything else is [advisory].",
+        "blocking": "the number of [blocking] findings"
+      },
+      {
+        "name": "clean-code",
+        "model": "sonnet",
+        "skill": null,
+        "instructions": "Review how easy this change is to read and to change safely, against the conventions in the project's CLAUDE.md and the code around it. Tag [blocking]: logic duplicated where the copies must stay in sync; names that say something different from what the code does; dead or commented-out code left behind; a function or file that mixes unrelated jobs so changing one risks the others; and breaking a Must rule in CLAUDE.md. Style preferences, anything a linter or formatter covers, and small naming choices are [advisory].",
+        "focus": "readability, duplication, naming and the project's conventions",
+        "rating": "Tag every finding [blocking] or [advisory] as described. Only [blocking] holds up the merge.",
+        "blocking": "the number of [blocking] findings"
+      },
+      {
+        "name": "performance",
+        "model": "sonnet",
+        "skill": null,
+        "advisory": true,
+        "instructions": "Look for performance problems this change introduces at the scale the project's docs ({docs}) describe: queries or API calls inside loops (N+1), loading whole tables or lists without a limit or pagination, work repeated on every request that could be done once, blocking calls on hot paths, unbounded memory growth, and new queries without a fitting index. Say how often the code runs and what it costs, with numbers where you can.",
+        "focus": "performance at the project's expected scale",
+        "rating": "Tag each finding [major] (slow or costly at the expected scale) or [minor]. Your findings are advice for the implementer; they don't block the merge.",
+        "blocking": "the number of [major] findings"
+      }
+    ],
+    "specReviewers": [
+      {
+        "name": "security",
+        "model": "opus",
+        "skill": null,
+        "instructions": "Read the spec at {spec} and the project docs ({docs}). Look for security problems in the design before it is built: data that needs protecting and how the spec protects it; who can see or change what (authentication and authorisation for every new action, screen or endpoint); input from users or other systems that the design trusts without checks; secrets; and new third-party services or data leaving the system.",
+        "focus": "the security of the design",
+        "rating": "Tag [blocking] a gap an implementer would otherwise build insecurely, and say what the spec must add. Everything else is [advisory]. What data is stored, kept or shared is the owner's decision.",
+        "blocking": "the number of [blocking] findings"
+      },
+      {
+        "name": "architecture",
+        "model": "sonnet",
+        "skill": null,
+        "instructions": "Read the spec at {spec}, the project's CLAUDE.md, its docs ({docs}) and docs/decisions/ if it exists. Check that the design fits the documented architecture: where the new parts go, which existing parts they use, that existing modules and patterns are reused instead of a second way of doing the same thing, and that no recorded decision is reversed without saying so.",
+        "focus": "fit with the documented architecture and decisions",
+        "rating": "Tag [blocking] a conflict with something the documents state (quote the line), or a design choice the spec leaves to the implementer that the architecture depends on, such as where data lives or which module owns a rule. If the documents say nothing about it, it is not a finding. Everything else is [advisory].",
+        "blocking": "the number of [blocking] findings"
+      },
+      {
+        "name": "clean-code",
+        "model": "sonnet",
+        "skill": null,
+        "instructions": "Read the spec at {spec}. Judge whether the design will be simple to build and to change: one clear name per concept, used the same way throughout the spec; no two mechanisms for the same job; responsibilities clearly split; and nothing designed only for imagined future needs.",
+        "focus": "the simplicity and clarity of the design",
+        "rating": "Tag [blocking] two names for one concept (or one name for two), and two mechanisms for the same job. Everything else is [advisory].",
+        "blocking": "the number of [blocking] findings"
+      },
+      {
+        "name": "performance",
+        "model": "sonnet",
+        "skill": null,
+        "advisory": true,
+        "instructions": "Read the spec at {spec} and the project docs ({docs}). Work out the scale the design must handle (users, records, requests, how often jobs run) and point out designs that won't hold up: per-item calls that become N+1, lists or exports without paging or limits, work on every request that could be done once, and jobs whose cost grows with all the data. If the expected volume matters and nobody wrote it down, ask for it: that is an owner question only when it depends on business plans.",
+        "focus": "whether the design holds up at the expected scale",
+        "rating": "Tag each finding [major] (slow or costly at the expected scale) or [minor]. Your findings are advice for the planner; they don't hold up approval.",
+        "blocking": "the number of [major] findings"
+      }
+    ],
+    "fixRounds": {
+      "maxLines": 40,
+      "alwaysRerun": [
+        "security"
+      ]
+    },
+    "plan": {
+      "spec": {
+        "model": "opus",
+        "instructions": "You review the spec at {spec} before the owner approves it. Read it, then the project docs ({docs}) and docs/decisions/ if it exists. Tag [blocking] anything an implementer would have to guess: missing or vague requirements, contradictions with the docs that aren't owner questions, user stories without testable acceptance criteria, and rules or calculations without worked examples (concrete inputs and the expected result). Check that the spec follows every decision in its Owner Decisions section.\n\nThen write a brief for the owner in plain business language: no code, no file paths, no jargon. Use exactly these sections:\n## What the customer gets\n(3 lines at most)\n## Decisions needed\n(D1, D2, ... each with the question, options, your recommendation and the cost or revenue impact; or 'None')\n## Decisions already recorded\n(one line each, from the Owner Decisions section; or 'None')\n## Worked examples the owner signs off\n(3-6 examples from the spec in business terms)\n## Problems the agents will fix first\n(one line per [blocking] item; or 'None')"
+      },
+      "note": {
+        "model": "sonnet",
+        "instructions": "You review a small-change note at {spec} before any code is written. A small change is a bug fix, a dependency or config update, or a small internal improvement; it skips the full spec and tickets. Read the note and the project docs ({docs}) as needed. Tag [blocking] if the problem or the change is too vague to check, or if 'How it is tested' doesn't name a test that would fail before the change and pass after it (a dependency or config update may say which existing tests cover it). Tag [owner-decision] if the change does more than restore intended behaviour: it changes how the product behaves as customers see it, adds a user story, stores or sends different data, or adds a cost. Tag [blocking] if it is too big for one small change and needs a full feature spec.\n\nThen write a brief for the owner in plain business language with exactly these sections:\n## What changes\n(2 lines at most)\n## Why\n(1-2 lines)\n## Risk\n(1 line: what could go wrong for customers, or 'None')"
+      },
+      "tickets": {
+        "model": "opus",
+        "instructions": "You review the tickets in {tickets}/ against the approved spec at {spec}. Tag [blocking]: a user story or worked example that no ticket covers; a ticket that can't be built and tested on its own; missing or wrong 'Blocked by' edges; a ticket too big for one focused working session; two tickets that would change the same code in parallel with no dependency between them; a ticket that does something the spec doesn't ask for. Only scope changes are [owner-decision] here. End with a table: ticket, what it delivers, blocked by, and which tickets can run in parallel."
+      },
+      "gates": {
+        "model": "opus",
+        "instructions": "You review a proposed change to this project's workflow gates: the workflow-gates plugin's hooks and scripts, the git hook, agent definitions, the project's .claude/ settings and workflow config, and the agents' rules files. They force every agent to follow the project's workflow. The owner never reads code, so explain each change in one plain sentence they can follow. Tag a change [weakens] if it removes or loosens a check, opens a way around one, lets agents approve their own work or change their own rules, changes which model runs a step, or lowers what reviewers block on. Tag everything else [safe]. Start with a 3-line summary for the owner, then list each change."
+      }
+    }
+  }
+}

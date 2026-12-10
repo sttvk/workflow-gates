@@ -1,0 +1,104 @@
+// Shared by review-gates.mjs and apply-gates.mjs: what is staged, its exact hash, and applying it.
+//
+// Proposed project gate files live in <stagingDir>/ (git-ignored) at their real paths,
+// e.g. gate-staging/.claude/workflow.json replaces .claude/workflow.json.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { git, currentBranch, isGateFile, planReceipt, readJson, recordsDir, reviewDir } from "../../hooks/lib.mjs";
+
+/** --staging <dir> from the arguments, else <root>/<stagingDir>. */
+export function stagingDir(root, cfg, argv) {
+  const i = argv.indexOf("--staging");
+  return path.resolve(i >= 0 ? argv[i + 1] : path.join(root, cfg.stagingDir));
+}
+
+/** Every file under `dir` as relative paths with forward slashes (sorted), skipping .git and OS clutter. */
+export function listFiles(dir) {
+  if (!existsSync(dir)) return [];
+  const out = [];
+  const walk = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (e.name === ".git" || e.name === "node_modules" || e.name === ".DS_Store") continue;
+      const full = path.join(d, e.name);
+      if (e.isDirectory()) walk(full);
+      else out.push(path.relative(dir, full).split(path.sep).join("/"));
+    }
+  };
+  walk(dir);
+  return out.sort();
+}
+
+/** Staged files as repo-relative paths (sorted). Throws if one isn't a gate file. */
+export function stagedFiles(staging, cfg) {
+  const out = listFiles(staging);
+  const notGates = out.filter((f) => !isGateFile(f, cfg));
+  if (notGates.length) throw new Error(`only gate files belong in ${cfg.stagingDir}/: ${notGates.join(", ")}`);
+  return out;
+}
+
+/** One hash for the exact staged change: every path and its contents. */
+export function stagedHash(staging, files) {
+  const h = createHash("sha256");
+  for (const f of files) h.update(f + "\0").update(readFileSync(path.join(staging, f))).update("\0");
+  return h.digest("hex");
+}
+
+/**
+ * OWNER ONLY (apply-gates.mjs checks who runs it). Copies the reviewed staged files into the
+ * main checkout and commits them on main with a receipt for that exact tree, so the git hook
+ * accepts the commit. Throws with the reason when it refuses. Returns log lines.
+ */
+export function applyGates(root, cfg, staging, { acceptWeakening = false, commit = true } = {}) {
+  const log = [];
+  const files = stagedFiles(staging, cfg);
+  if (!files.length) throw new Error(`Nothing staged in ${staging}.`);
+  const hash = stagedHash(staging, files);
+
+  const review = readJson(planReceipt(root, cfg, "gates", hash));
+  if (!review) throw new Error("These staged files haven't been reviewed (or changed since). Ask Claude to run review-gates.mjs.");
+  if (review.weakens > 0 && !acceptWeakening) {
+    throw new Error(`The gate reviewer found ${review.weakens} change(s) that weaken a check. ` +
+      `Read ${path.join(reviewDir(root, cfg, `gates-${hash}`), "gates-review.md")}, and if you agree, rerun with --accept-weakening.`);
+  }
+
+  for (const f of files) {
+    mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+    copyFileSync(path.join(staging, f), path.join(root, f));
+  }
+  const hook = path.join(root, ".githooks", "reference-transaction");
+  if (existsSync(hook)) chmodSync(hook, 0o755);
+  log.push(`✓ Applied ${files.length} gate file(s).`);
+
+  if (commit) {
+    if (currentBranch(root) !== cfg.mainBranch) {
+      log.push(`Not on ${cfg.mainBranch}, so not committed. Commit these files on ${cfg.mainBranch} yourself.`);
+    } else if (git(["rev-parse", "-q", "--verify", "HEAD"], root) === null) {
+      log.push(`${cfg.mainBranch} has no commits yet, so not committed. Make the first commit yourself.`);
+    } else if (git(["diff", "--cached", "--name-only"], root)) {
+      log.push(`Other changes are staged on ${cfg.mainBranch}, so not committed. Unstage them, then commit these files yourself.`);
+    } else {
+      // The gate review is this commit's review: a receipt for the exact tree being committed,
+      // so the main-branch git hook accepts it without any bypass.
+      spawnSync("git", ["add", "--", ...files], { cwd: root, stdio: "ignore" });
+      const tree = git(["write-tree"], root);
+      mkdirSync(reviewDir(root, cfg, tree), { recursive: true });
+      writeFileSync(path.join(reviewDir(root, cfg, tree), "receipt.json"), JSON.stringify({
+        passed: true, kind: "gates", gateReview: hash, weakens: review.weakens, tree, at: new Date().toISOString(),
+      }, null, 2));
+      const msg = `Apply gate change ${hash.slice(0, 12)} (gate review: ${review.weakens} weakening)`;
+      const c = spawnSync("git", ["commit", "-q", "-m", msg], { cwd: root, encoding: "utf8" });
+      log.push(c.status === 0 ? `✓ Committed on ${cfg.mainBranch}: ${msg}` : `✗ Commit failed; the files are applied but not committed.\n${c.stderr}`);
+    }
+  }
+
+  // If main already exists, record it, so deleting and recreating main later also needs a review.
+  if (git(["rev-parse", "-q", "--verify", `refs/heads/${cfg.mainBranch}`], root)) {
+    const marker = path.join(recordsDir(root, cfg, "reviews"), "main-has-existed");
+    mkdirSync(path.dirname(marker), { recursive: true });
+    if (!existsSync(marker)) writeFileSync(marker, new Date().toISOString());
+  }
+  if (staging === path.join(root, cfg.stagingDir)) rmSync(staging, { recursive: true, force: true });
+  return log;
+}

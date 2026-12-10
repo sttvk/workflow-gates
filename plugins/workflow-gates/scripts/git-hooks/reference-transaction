@@ -1,0 +1,4 @@
+#!/bin/sh
+# Git runs this before any branch pointer moves. The real logic is in Node so it
+# behaves the same on Windows (Git for Windows ships this sh) and macOS/Linux.
+exec node "$(dirname "$0")/reference-transaction.mjs" "$@"

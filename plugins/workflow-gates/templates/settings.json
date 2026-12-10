@@ -1,0 +1,24 @@
+{
+  "enabledPlugins": {
+    "workflow-gates@workflow-gates-marketplace": true
+  },
+  "permissions": {
+    "deny": [
+      "Edit(/.claude/**)",
+      "Edit(/.githooks/**)",
+      "Edit(/.github/**)",
+      "Edit(/CLAUDE.md)",
+      "Edit(**/CLAUDE.md)",
+      "Edit(/docs/WORKFLOW.md)",
+      "Edit(/.mcp.json)",
+      "Edit(**/.git/**)",
+      "Edit(**/*.approved)",
+      "Edit(~/.claude/settings*.json)",
+      "Edit(~/.claude/hooks/**)",
+      "Edit(~/.claude/plugins/**)",
+      "Edit(~/.claude/skills/**)",
+      "Edit(~/.claude/agents/**)",
+      "Edit(~/.claude/commands/**)"
+    ]
+  }
+}

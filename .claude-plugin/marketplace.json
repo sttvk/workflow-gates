@@ -1,0 +1,11 @@
+{
+  "name": "workflow-gates-marketplace",
+  "owner": { "name": "owner" },
+  "plugins": [
+    {
+      "name": "workflow-gates",
+      "source": "./plugins/workflow-gates",
+      "description": "Owner-approved, test-first, reviewed-before-main workflow, enforced by hooks and a git hook."
+    }
+  ]
+}

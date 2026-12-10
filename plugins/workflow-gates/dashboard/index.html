@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Workflow gates</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="ident">
+      <h1 id="project">Workflow gates</h1>
+      <p id="main-line" class="quiet"></p>
+    </div>
+    <p id="live" class="live" role="status" aria-live="polite">Connecting…</p>
+  </header>
+  <div id="health" class="health" hidden></div>
+
+  <main class="board">
+    <section class="features" aria-labelledby="features-h">
+      <h2 id="features-h">Features</h2>
+      <p class="legend" aria-hidden="true">
+        <span class="key" data-state="done">passed</span>
+        <span class="key" data-state="active">in progress</span>
+        <span class="key" data-state="owner">waiting for you</span>
+        <span class="key" data-state="failed">failed</span>
+        <span class="key" data-state="todo">not started</span>
+      </p>
+      <div id="gate-change"></div>
+      <div id="features"></div>
+    </section>
+
+    <section class="agents" aria-labelledby="agents-h">
+      <h2 id="agents-h">Agents now</h2>
+      <div id="sessions"></div>
+    </section>
+
+    <section class="usage" aria-labelledby="usage-h">
+      <div class="log-head">
+        <h2 id="usage-h">Token use</h2>
+        <div class="filters" role="group" aria-label="Period">
+          <button type="button" data-days="1" aria-pressed="false">Today</button>
+          <button type="button" data-days="7" aria-pressed="true">7 days</button>
+          <button type="button" data-days="30" aria-pressed="false">30 days</button>
+        </div>
+      </div>
+      <div id="usage"><p class="empty">Counting…</p></div>
+    </section>
+
+    <section class="log" aria-labelledby="log-h">
+      <div class="log-head">
+        <h2 id="log-h">Gate log</h2>
+        <div class="filters" role="group" aria-label="Show">
+          <button type="button" data-filter="all" aria-pressed="true">Everything</button>
+          <button type="button" data-filter="block" aria-pressed="false">Blocked only</button>
+          <button type="button" data-filter="owner" aria-pressed="false">Approvals, reviews and merges</button>
+        </div>
+      </div>
+      <div id="events"></div>
+    </section>
+  </main>
+
+  <aside id="drawer" class="drawer" hidden aria-labelledby="drawer-title" tabindex="-1">
+    <div class="drawer-head">
+      <h2 id="drawer-title"></h2>
+      <button type="button" id="drawer-close" class="close">Close</button>
+    </div>
+    <div id="drawer-body" class="drawer-body"></div>
+  </aside>
+  <noscript>This dashboard needs JavaScript.</noscript>
+</body>
+</html>
