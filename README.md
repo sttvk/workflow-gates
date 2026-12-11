@@ -21,7 +21,7 @@ Full details: [docs/REFERENCE.md](plugins/workflow-gates/docs/REFERENCE.md).
 Inside Claude Code, run these once per machine:
 
 ```
-/plugin marketplace add sttvk/workflow-gates-marketplace
+/plugin marketplace add sttvk/workflow-gates
 /plugin install workflow-gates@workflow-gates-marketplace
 ```
 
