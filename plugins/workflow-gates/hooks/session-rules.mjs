@@ -1,7 +1,7 @@
 // SessionStart hook: gives the main session the workflow rules (rules/orchestrator.md) with this
 // project's values filled in, since a plugin can't ship a CLAUDE.md. It runs again after /clear
 // and compaction, so the rules are never lost. It also warns when the git hook that guards main
-// is missing or out of date.
+// is missing or out of date, and starts (or reuses) the owner's dashboard when dashboard.autoStart is on.
 // No .claude/workflow.json in the project: one line saying the plugin is off here.
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -73,8 +73,28 @@ values.smallLane = !sc.prefixes.length ? "" : [
 const template = readFileSync(path.join(PLUGIN_ROOT, "rules", "orchestrator.md"), "utf8");
 const rules = template.replace(/\{\{([\w.-]+)\}\}/g, (m, key) => values[key] ?? m);
 const warnings = gitHookProblems(cfg);
-logEvent(cfg.main, cfg, { kind: "session", ...actorOf(input, cfg), source: input.source ?? null, cwd: input.cwd ?? dir, warnings });
+
+// The owner's dashboard: started in the background (or the running one reused), never for the
+// headless reviewers the review scripts start. A failure here never stops the rules loading.
+let dashboard = null;
+let dashboardRules = "";
+if (cfg.dashboard.autoStart && !process.env[cfg.reviewerEnv]) {
+  const manual = `node "${path.join(SCRIPTS_DIR, "dashboard.mjs")}" "${cfg.main}" --open`;
+  try {
+    const { ensureDashboard, stopCommand } = await import("../scripts/lib/dashboard-service.mjs");
+    const { url } = await ensureDashboard(cfg);
+    dashboard = `dashboard at ${url}`;
+    dashboardRules = `\n\n## The owner's dashboard\nA read-only dashboard of this project's work runs at ${url}. Give the owner that address when they ask ` +
+      `where to watch progress. It keeps running after this session. To stop it, the owner runs this in their own terminal ` +
+      `(you can't run it): \`${stopCommand(cfg)}\``;
+  } catch (err) {
+    dashboard = `${err.message}. Start it in your own terminal: ${manual}`;
+  }
+}
+
+logEvent(cfg.main, cfg, { kind: "session", ...actorOf(input, cfg), source: input.source ?? null, cwd: input.cwd ?? dir, warnings, dashboard });
+const notices = [dashboard, ...warnings].filter(Boolean);
 out(
-  warnings.length ? `workflow-gates: ${warnings.join(" ")}` : null,
-  warnings.length ? `${rules}\n\n## Setup problems to tell the owner about\n${warnings.map((w) => `- ${w}`).join("\n")}` : rules,
+  notices.length ? notices.map((n) => `workflow-gates: ${n}`).join("\n") : null,
+  `${rules}${dashboardRules}${warnings.length ? `\n\n## Setup problems to tell the owner about\n${warnings.map((w) => `- ${w}`).join("\n")}` : ""}`,
 );

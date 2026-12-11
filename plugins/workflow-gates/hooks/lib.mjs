@@ -226,6 +226,10 @@ export const DEFAULTS = {
     sections: ["Problem", "Change", "How it is tested"],
   },
   staticChecks: { npmScripts: ["typecheck", "lint"], commands: [] },
+  dashboard: {
+    autoStart: true,          // the session-start hook starts the read-only dashboard in the background
+    port: 4317,               // first port tried; a busy one moves on to the next free port
+  },
   structure: {
     codeFolders: [],          // empty: no folder rule
     codeFiles: [],
@@ -394,6 +398,9 @@ export function resolveConfig(raw, main) {
     tests: cfg.tests.patterns.map((p) => new RegExp(p, "i")),
     uncounted: cfg.smallChanges.uncounted.map((p) => new RegExp(p, "i")),
   };
+  if (typeof cfg.dashboard.autoStart !== "boolean" || !Number.isInteger(cfg.dashboard.port) || cfg.dashboard.port < 0 || cfg.dashboard.port > 65535) {
+    throw new Error("dashboard.autoStart must be true or false, and dashboard.port a number from 0 to 65535");
+  }
   if (!Array.isArray(cfg.smallChanges.prefixes) || cfg.smallChanges.prefixes.some((p) => typeof p !== "string" || !p || p.includes(cfg.ticketSeparator))) {
     throw new Error("smallChanges.prefixes must be non-empty strings without the ticket separator");
   }

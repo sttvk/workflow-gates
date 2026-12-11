@@ -53,6 +53,10 @@ button { font: inherit; color: inherit; }
 .live[data-state="ok"]::before { background: var(--lamp-green); }
 .live[data-state="error"]::before { background: var(--lamp-red); }
 .live[data-state="error"] { color: var(--text-red); }
+.top-right { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.stop { background: var(--panel); border: 2px solid var(--ink); padding: 0.3rem 0.8rem; cursor: pointer; }
+.stop:hover { background: var(--ink); color: var(--lamp-white); }
+.stop:disabled { opacity: 0.5; cursor: wait; }
 
 .health { margin: 0; padding: 0.75rem 1.5rem; background: var(--lamp-red); color: #fff; }
 .health p + p { margin-top: 0.25rem; }

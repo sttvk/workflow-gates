@@ -94,7 +94,7 @@ copy `core.hooksPath` when cloning, so run it again in each new clone.
 
 | State | What you see at session start |
 |---|---|
-| On, healthy | Nothing. Ask "what are your workflow rules?" and Claude describes the orchestrator role and the steps. |
+| On, healthy | `workflow-gates: dashboard at http://127.0.0.1:4317/` (nothing with `dashboard.autoStart: false`). Ask "what are your workflow rules?" and Claude describes the orchestrator role and the steps. |
 | On, git hook off | `workflow-gates: git hook off (optional): main isn't guarded by git. To turn it on, in your own terminal: node "<plugin>/scripts/init.mjs" --set-hooks-path` |
 | On, git hook missing or outdated | `... the main-branch git hook is missing from .githooks/ ...` or `... differs from this plugin version's ... --update-git-hook` |
 | Off (no config) | `workflow-gates: not active here (no .claude/workflow.json). Type /workflow-gates:setup to turn it on.` |
@@ -229,6 +229,7 @@ its default and a comment; [examples/web-app](../examples/web-app/) shows a fill
 | `structure` | no folder rule | `codeFolders`, `codeFiles`, `importRules`, `specSections` |
 | `agents` | planner opus, gate-engineer opus, implementer sonnet, operator haiku, Explore, Plan, claude-code-guide, web-fetch | Subagent allow-list and model pins (replaces the default list if set) |
 | `ownerDecisions` | generic | What reviewers escalate to the owner |
+| `dashboard` | `autoStart: true`, `port: 4317` | Start the read-only dashboard at session start; the first port tried |
 | `review` | see [Reviewers](#reviewers) | `reviewers`, `specReviewers`, `fixRounds`, `plan` (spec, note, tickets, gates) |
 
 ## The gates
@@ -284,11 +285,40 @@ Reviewers aren't subagents. The review scripts start each one as its own headles
 - **Anything bigger** is a feature.
 
 ## Dashboard
+**Started for you.** With `dashboard.autoStart` on (the default), every session start makes sure
+the project's dashboard runs:
+- It starts it in the background, or reuses the one already running, and shows the address:
+  `workflow-gates: dashboard at http://127.0.0.1:4317/`. Claude also gets the address, so you can ask for it.
+- It tries `dashboard.port` (4317) first; if that's busy (another project's dashboard, say) it takes
+  the next free port, up to 20 further.
+- One dashboard per project, shared by all its sessions. It keeps running after the session ends.
+- Headless reviewer sessions never start it.
+- A dashboard from an older plugin version is replaced by the current one.
+- If it can't start, the session start says so and gives the command to start it by hand.
+
+Where it runs is recorded in `.git/<recordsPrefix>-state/dashboard.json` (its log is
+`dashboard.log` next to it). Before reusing or stopping it, the plugin asks the server itself
+(`/api/whoami`) whether it is this project's dashboard, so a stale record is never trusted and an
+unrelated process is never stopped.
+
+**By hand, in your own terminal:**
 ```sh
 node "<plugin>/scripts/dashboard.mjs" <project> [--port 4317] [--open] [--transcripts <dir>]
+node "<plugin>/scripts/dashboard.mjs" <project> --stop
 ```
-- Serves `http://127.0.0.1:4317/`, GET only, to requests addressed to `127.0.0.1` or `localhost`.
-  It refreshes every 3 seconds. Only you can run it; agents are blocked.
+- Without `--port` or `--transcripts`, a running background dashboard is reused: you get its address
+  (and the browser with `--open`) instead of a second server.
+- `--stop` stops the background dashboard. Agents are blocked from running either command.
+
+**The Stop button.** The page's **Stop dashboard** button stops it too. It's the page's only action.
+The server accepts it only from the dashboard's own page: the request must come from the page's
+own address (its `Origin`) and carry an `x-workflow-gates: stop` header. Another website can't send
+that header without a permission check (a CORS preflight) that the server never grants, so it can't
+stop your dashboard. A program on your machine could stop it, which only closes the view.
+
+**What it is:**
+- Serves `http://127.0.0.1:<port>/`, GET only, to requests addressed to `127.0.0.1` or `localhost`.
+  It refreshes every 3 seconds.
 - **Features:** one line per feature: spec, spec review, approval, tickets, then one branch per
   ticket (build, review, on main). Green passed, white in progress, amber waiting for you, red failed.
 - **Agents now:** each Claude Code session in the project, your last message, and its subagents' steps.
@@ -298,7 +328,7 @@ node "<plugin>/scripts/dashboard.mjs" <project> [--port 4317] [--open] [--transc
 
 Data comes from the records in `.git/`, the event log in `.git/<recordsPrefix>-events/`, and
 Claude Code's transcripts in `~/.claude/projects/`. The event log can hold commands and file paths;
-it stays in your local `.git`, which git never pushes. There are no approve buttons (decision 0002).
+it stays in your local `.git`, which git never pushes. There are no approve or merge buttons (decision 0002).
 
 ## Changing the gates
 **Project gate files** (`.claude/workflow.json` and the rest). Ask Claude, e.g. "add
@@ -371,7 +401,9 @@ In your own terminal, rarely, and say why in the commit message:
 - **Permissions don't ship with the plugin.** The deny list must be in each project's
   `.claude/settings.json` (setup merges it in).
 - **Delegation is an instruction, not a hook.** Only subagents and reviewers are pinned to models.
-- **The dashboard is readable by any local process while it runs.** It is read-only.
+- **The dashboard is readable by any local process while it runs,** including an agent's shell,
+  and with `autoStart` it runs until you stop it or restart the computer. It is read-only.
+  Set `dashboard.autoStart: false` if that matters to you.
 - **Windows:** the owner-only checks (approve, apply-gates, init) can't inspect the process tree,
   and the hooks are untested there.
 
@@ -411,6 +443,8 @@ Check these by hand in a live Claude Code session:
 - `/workflow-gates:setup`: the skill showing up, `${CLAUDE_PLUGIN_ROOT}` being filled in inside
   the skill, and `disable-model-invocation` keeping Claude from starting it on its own.
 - Hooks firing in a real session: rules at start, a real Write blocked, a subagent stop blocked on failing tests.
+- The background dashboard: how its address shows at session start, and that it keeps running after
+  Claude Code closes.
 - Real AI reviewers (`claude -p`) through the review scripts.
 - Whether hooks get plugin agent names as `workflow-gates:<name>` or `<name>` (both are allowed),
   and whether subagent hook input carries `agent_id` and `agent_type`.

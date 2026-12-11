@@ -13,7 +13,10 @@
       <h1 id="project">Workflow gates</h1>
       <p id="main-line" class="quiet"></p>
     </div>
-    <p id="live" class="live" role="status" aria-live="polite">Connecting…</p>
+    <div class="top-right">
+      <p id="live" class="live" role="status" aria-live="polite">Connecting…</p>
+      <button type="button" id="stop" class="stop" title="Stop this dashboard. It starts again with your next Claude Code session.">Stop dashboard</button>
+    </div>
   </header>
   <div id="health" class="health" hidden></div>
 

@@ -28,6 +28,7 @@ Tell the user, in a few plain lines:
    any of it later by asking for a gate change.
 2. If it says it refused (for example because the project is already set up, or `.claude/settings.json`
    is not valid JSON), the reason, word for word. Don't try to work around it.
-3. To restart Claude Code (or type `/clear`) so the workflow rules load.
+3. To restart Claude Code (or type `/clear`) so the workflow rules load. The new session starts the
+   read-only dashboard and shows its address.
 4. The optional git-hook command the script printed. **The user runs it in their own terminal, not
    in Claude.** Never run it yourself: it is refused inside a Claude session.

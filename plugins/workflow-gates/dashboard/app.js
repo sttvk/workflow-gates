@@ -607,7 +607,28 @@ for (const b of document.querySelectorAll("[data-days]")) {
     loadUsage();
   });
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
-setInterval(() => { if (!document.hidden) refresh(); }, POLL_MS);
-setInterval(tickLive, 1000);
+// ---------- stop ----------
+
+let stopped = false;
+$("#stop").addEventListener("click", async () => {
+  if (!window.confirm("Stop the dashboard? It starts again with your next Claude Code session in this project.")) return;
+  const button = $("#stop");
+  button.disabled = true;
+  try {
+    const r = await fetch("/api/stop", { method: "POST", headers: { "x-workflow-gates": "stop" } });
+    if (!r.ok) throw new Error((await r.json()).error ?? r.statusText);
+    stopped = true;
+    const live = $("#live");
+    live.dataset.state = "stopped";
+    live.textContent = "Dashboard stopped. It starts again with your next Claude Code session; you can close this tab.";
+    button.hidden = true;
+  } catch (err) {
+    button.disabled = false;
+    window.alert(`Couldn't stop the dashboard: ${err.message}`);
+  }
+});
+
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !stopped) refresh(); });
+setInterval(() => { if (!document.hidden && !stopped) refresh(); }, POLL_MS);
+setInterval(() => { if (!stopped) tickLive(); }, 1000);
 refresh();

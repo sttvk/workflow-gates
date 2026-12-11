@@ -20,6 +20,13 @@ feature has passed. Everything needed already exists or is cheap to add: receipt
 4. **No build, no dependencies.** Plain HTML, CSS and JS served from `dashboard/`, as the rest of the
    plugin is plain Node.
 
+## Later change (0.8.0)
+The dashboard now starts in the background at session start and has one button: **Stop
+dashboard**. Stopping only closes the view; it changes no record, approval or branch, so the
+reasoning above still holds for everything else. The stop request must come from the page's own
+origin with a custom header, so other websites can't send it. Approve, revoke, merge and apply stay
+out of the page.
+
 ## Consequences
 - The page is only as current as its 3-second poll.
 - Subagent names in the gate log depend on Claude Code sending `agent_id`/`agent_type` to hooks;

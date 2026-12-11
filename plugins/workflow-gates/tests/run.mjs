@@ -140,7 +140,8 @@ check(git(R, "config", "core.hooksPath") === null, "core.hooksPath left alone wi
 check(setupProject(R).some((l) => l.includes("exists; left as it is")), "init never overwrites existing files");
 const cfgFile = p(R, ".claude", "workflow.json");
 const fixtureCfg = JSON.parse(readFileSync(cfgFile, "utf8"));
-Object.assign(fixtureCfg, { protectedPaths: [p(TMP, "plugin-src")], testCommand: "node run-tests.cjs", projectDocs: ["PRD.md"] });
+// No background dashboard for the main fixture; section O tests it on its own repo.
+Object.assign(fixtureCfg, { protectedPaths: [p(TMP, "plugin-src")], testCommand: "node run-tests.cjs", projectDocs: ["PRD.md"], dashboard: { autoStart: false } });
 writeFileSync(cfgFile, JSON.stringify(fixtureCfg, null, 2));
 // A test runner that needs nothing installed: a test fails when its file contains FAIL.
 write(p(R, "package.json"), JSON.stringify({ name: "demo", private: true }));
@@ -1023,6 +1024,92 @@ section("N. setup from a Claude session");
   check(r6.status === 0 && c6.mainBranch === "main" && c6.testCommand === null && c6.structure.codeFolders.length === 0 && /none found/.test(r6.stdout),
     "empty repo: main, no test command, no folder rule", r6.stderr + r6.stdout);
   check(runSetup(W).status === 1, "refuses outside a git repo");
+}
+
+// ---------- O. the dashboard as a background service ----------
+
+section("O. dashboard started at session start");
+{
+  const DB = p(TMP, "dash-svc");
+  mkdirSync(DB);
+  git(DB, "init", "-q", "-b", "main");
+  setupProject(DB);
+  const svc = await import(p(PLUGIN, "scripts", "lib", "dashboard-service.mjs"));
+  const dbCfgFile = p(DB, ".claude", "workflow.json");
+  const setDash = (dashboard) => {
+    const c = JSON.parse(readFileSync(dbCfgFile, "utf8"));
+    writeFileSync(dbCfgFile, JSON.stringify({ ...c, dashboard }, null, 2));
+    return lib.loadConfig(DB);
+  };
+  const started = new Set(); // pids to kill if a check fails half-way
+  process.on("exit", () => { for (const pid of started) try { process.kill(pid); } catch {} });
+  const session = (env = {}) => JSON.parse(runHook("session-rules", { cwd: DB }, { project: DB, env }).stdout);
+  const urlIn = (text) => text?.match(/http:\/\/127\.0\.0\.1:(\d+)\//)?.[0] ?? null;
+  const getStatus = (url, pathname = "/") => new Promise((resolve) => {
+    http.get(new URL(pathname, url), (res) => { res.resume(); resolve(res.statusCode); }).on("error", () => resolve(0));
+  });
+
+  let dcfg = setDash({ autoStart: true, port: 0 });
+  const s1 = session();
+  const url1 = urlIn(s1.systemMessage);
+  const st1 = svc.readState(dcfg);
+  if (st1) started.add(st1.pid);
+  check(!!url1 && /^workflow-gates: dashboard at http/.test(s1.systemMessage), "session start shows the dashboard address", s1.systemMessage);
+  check(url1 && (await getStatus(url1)) === 200, "the dashboard answers at that address");
+  const ctx1 = s1.hookSpecificOutput?.additionalContext ?? "";
+  check(ctx1.includes(url1) && ctx1.includes(svc.stopCommand(dcfg)) && ctx1.includes("You are the orchestrator"), "the rules give Claude the address and the owner's stop command");
+  const s2 = session();
+  check(urlIn(s2.systemMessage) === url1 && svc.readState(dcfg)?.pid === st1?.pid, "the next session reuses the running dashboard", s2.systemMessage);
+
+  const manual = node(DB, [script("dashboard"), DB]);
+  check(manual.status === 0 && /already running/.test(manual.stdout) && manual.stdout.includes(url1), "running it by hand shows the running one instead of a second", manual.stdout + manual.stderr);
+  expect("blocked", "agents can't stop the dashboard", bash(`node ${q(script("dashboard"))} ${q(DB)} --stop`, DB), {}, DB);
+
+  const stop1 = node(DB, [script("dashboard"), DB, "--stop"]);
+  check(stop1.status === 0 && /Stopped the dashboard/.test(stop1.stdout) && (await getStatus(url1)) === 0 && !existsSync(svc.stateFile(dcfg)),
+    "--stop stops it and clears its record", stop1.stdout + stop1.stderr);
+  check(/No dashboard is running/.test(node(DB, [script("dashboard"), DB, "--stop"]).stdout), "--stop with nothing running says so");
+
+  const rev = session({ [dcfg.reviewerEnv]: "1" });
+  check(!/dashboard/.test(rev.systemMessage ?? "") && !existsSync(svc.stateFile(dcfg)), "headless reviewer sessions don't start it");
+  dcfg = setDash({ autoStart: false });
+  const off = session();
+  check(!/dashboard/.test(off.systemMessage ?? "") && !existsSync(svc.stateFile(dcfg)), "dashboard.autoStart false: not started");
+
+  // A stale record (dead process) is not trusted; a busy port moves on to the next one.
+  const busy = http.createServer((q2, r2) => r2.end("someone else")).listen(0, "127.0.0.1");
+  await new Promise((r) => busy.on("listening", r));
+  const busyPort = busy.address().port;
+  dcfg = setDash({ autoStart: true, port: busyPort });
+  svc.writeState(dcfg, { pid: 999999, port: busyPort, url: `http://127.0.0.1:${busyPort}/` });
+  const s3 = session();
+  const url3 = urlIn(s3.systemMessage);
+  const st3 = svc.readState(dcfg);
+  if (st3) started.add(st3.pid);
+  check(url3 && Number(new URL(url3).port) > busyPort && st3?.pid !== 999999 && (await getStatus(url3, "/api/state")) === 200,
+    "ignores a stale record and takes the next free port when its port is busy", s3.systemMessage);
+  // The page's Stop button: only the dashboard's own page may send it.
+  const post = (url, headers) => new Promise((resolve) => {
+    const u = new URL("/api/stop", url);
+    const req = http.request({ host: "127.0.0.1", port: u.port, path: u.pathname, method: "POST", headers }, (res) => { res.resume(); resolve(res.statusCode); });
+    req.on("error", () => resolve(0));
+    req.end();
+  });
+  const own = `http://127.0.0.1:${new URL(url3).port}`;
+  check((await post(url3, {})) === 403, "Stop without the page's header is refused");
+  check((await post(url3, { origin: "https://evil.example", "x-workflow-gates": "stop" })) === 403, "Stop from another website is refused");
+  check((await post(url3, { origin: own })) === 403, "Stop without the custom header is refused (a plain form post)");
+  check((await getStatus(url3, "/api/state")) === 200, "the dashboard still runs after refused stops");
+  check((await post(url3, { origin: own, "x-workflow-gates": "stop" })) === 200, "the page's Stop button stops it");
+  await new Promise((r) => setTimeout(r, 400));
+  check((await getStatus(url3, "/api/state")) === 0 && !existsSync(svc.stateFile(dcfg)), "after Stop: no server and no record left");
+  const page = readFileSync(p(PLUGIN, "dashboard", "app.js"), "utf8");
+  check(page.includes('"x-workflow-gates": "stop"') && readFileSync(p(PLUGIN, "dashboard", "index.html"), "utf8").includes('id="stop"'), "the page has the Stop button and sends the header");
+  busy.close();
+  check(lib.resolveConfig({ dashboard: { port: 4400 } }, DB).dashboard.autoStart === true, "dashboard options merge with the defaults");
+  let badPort = "";
+  try { lib.resolveConfig({ dashboard: { port: "x" } }, DB); } catch (e) { badPort = e.message; }
+  check(/dashboard\.port/.test(badPort), "a bad dashboard port breaks the config (fails closed)");
 }
 
 console.log(`\npassed=${pass} failed=${fail} skipped=${skip}`);

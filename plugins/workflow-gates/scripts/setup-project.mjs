@@ -55,7 +55,8 @@ if (committed) {
 
 console.log(`
 Next:
-  1. Restart Claude Code (or type /clear) so the workflow rules load.
+  1. Restart Claude Code (or type /clear) so the workflow rules load. The session then starts the
+     read-only dashboard in the background and shows its address (http://127.0.0.1:...).
   2. Optional, recommended: turn on the git hook that keeps unreviewed code off ${d.mainBranch}.
      The owner runs this in their own terminal (not in Claude), in ${root}:
        node "${path.join(SCRIPTS_DIR, "init.mjs")}" --set-hooks-path

@@ -136,6 +136,11 @@
     ],
     "commands": []
   },
+  "_dashboard": "autoStart: at session start, start the read-only dashboard in the background (or reuse the running one) and show its address. It keeps running after the session; stop it with dashboard.mjs --stop. port: the first port tried; a busy one moves on to the next free port.",
+  "dashboard": {
+    "autoStart": true,
+    "port": 4317
+  },
   "_structure": "codeFolders: allowed folders for code (empty: no rule). codeFiles: allowed single files. importRules: [{\"from\": \"src/core/\", \"deny\": [\"src/web/\"], \"why\": \"...\"}]. specSections: headings every spec needs.",
   "structure": {
     "codeFolders": [],
