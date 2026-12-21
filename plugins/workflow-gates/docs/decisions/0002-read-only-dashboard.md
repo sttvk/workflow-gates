@@ -27,9 +27,14 @@ reasoning above still holds for everything else. The stop request must come from
 origin with a custom header, so other websites can't send it. Approve, revoke, merge and apply stay
 out of the page.
 
+## Later change (0.9.0)
+The page now shows only the agents: which are running, the tokens each has used, and one line on
+what each is doing. The features view, gate log and token breakdown left the page; their data is
+still served as JSON (`/api/state`, `/api/events`, `/api/usage`). Still read-only apart from Stop.
+
 ## Consequences
 - The page is only as current as its 3-second poll.
 - Subagent names in the gate log depend on Claude Code sending `agent_id`/`agent_type` to hooks;
-  the agents panel reads transcripts instead and doesn't depend on it.
+  the agents page reads transcripts instead and doesn't depend on it.
 - The event log holds commands and paths agents ran. It stays in the local `.git` folder, which git
   never pushes.

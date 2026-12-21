@@ -169,7 +169,7 @@
   },
   "_ownerDecisions": "What reviewers must escalate to the owner instead of deciding.",
   "ownerDecisions": "Some questions belong to the owner, who makes business decisions only and never reads code, specs or files: pricing, tiers and licensing; adding, dropping or changing a user story; how the product behaves as customers see it; what data is stored, for how long, or where it goes; new paid services or other costs; and contradictions between the project docs. Tag each such question [owner-decision] and give: the question in plain business words, 2-3 options, your recommendation, and the cost or revenue impact in one line. Decisions already recorded in the spec's Owner Decisions section are settled: don't raise them again. Everything technical is your call; never escalate it.",
-  "_review": "reviewers: the code reviewers review-worktree.mjs runs, each a separate read-only Claude session (name, model, skill or instructions, focus, rating, blocking, optional paths to run only when those folders change, optional advisory: true so its findings never block, only its owner decisions do). specReviewers: design reviewers that read a feature's spec beside the spec reviewer (same fields; small-change notes skip them). fixRounds: in a fix round, a reviewer that passed is not run again when the fix since its last real run is at most maxLines lines in files it already reviewed; alwaysRerun names reviewers that run every round; maxLines 0 turns this off. plan: the spec, note (small changes), tickets and gates reviewers. Text may use {spec}, {tickets}, {ticket}, {docs}.",
+  "_review": "reviewers: the code reviewers review-worktree.mjs runs, each a separate read-only Claude session (name, model, skill or instructions, focus, rating, blocking, optional paths to run only when those folders change, optional advisory: true so its findings never block, only its owner decisions do). specReviewers: design reviewers that read a feature's spec beside the spec reviewer (same fields; small-change notes skip them). fixRounds: in a fix round, a reviewer that passed is not run again when the fix since its last real run is at most maxLines lines in files it already reviewed; alwaysRerun names reviewers that run every round; maxLines 0 turns this off. plan: the spec, note (small changes), tickets and gates reviewers. Text may use {spec}, {tickets}, {ticket}, {docs}. specReview (a feature spec's review; small-change notes skip it): maxLines, a longer spec fails at once before any AI reviewer runs (0: no limit); designAfterSpec, the design reviewers run only once the spec reviewer passes; maxRounds, after this many failed AI rounds in a row the review stops until the owner types continue <feature> (0: no limit); carryOverLines, above 0 a design reviewer that passed isn't run again while the spec changed by at most this many lines since (0: off); designModel, a model every design reviewer runs on instead of its own (null: their own); skipAdvisory, true skips advice-only design reviewers such as performance.",
   "review": {
     "reviewers": [
       {
@@ -263,6 +263,14 @@
       "alwaysRerun": [
         "security"
       ]
+    },
+    "specReview": {
+      "maxLines": 300,
+      "designAfterSpec": true,
+      "maxRounds": 3,
+      "carryOverLines": 0,
+      "designModel": null,
+      "skipAdvisory": false
     },
     "plan": {
       "spec": {

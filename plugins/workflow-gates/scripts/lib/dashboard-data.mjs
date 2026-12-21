@@ -228,6 +228,8 @@ const cache = new Map(); // file -> { key, value }: parsed once per change
 function summarize(name, input = {}) {
   if (name === "Bash" || name === "PowerShell") return input.description ? `${input.description}: ${input.command}` : input.command;
   if (name === "Agent" || name === "Task") return `${input.subagent_type ?? "general-purpose"}: ${input.description ?? ""}`;
+  if (name === "SendMessage") return `to ${input.to ?? "an agent"}: ${input.summary ?? String(input.message ?? "").split("\n")[0]}`;
+  if (name === "SubagentHandback") return "reported back";
   if (input.file_path || input.notebook_path) return input.file_path ?? input.notebook_path;
   if (input.pattern) return `${input.pattern}${input.path ? ` in ${input.path}` : ""}`;
   if (input.url) return input.url;
@@ -402,6 +404,7 @@ export function listSessions(root, { days = 2, projectsDir = path.join(os.homedi
         return overview(sub, {
           agentId, type: meta.agentType ?? call?.agentType ?? "subagent", description: meta.description ?? call?.description ?? "",
           finished, active: !finished && Date.now() - subMtime < 5 * 60_000, updated: new Date(subMtime).toISOString(),
+          task: sub.steps.find((st) => st.kind === "brief")?.text.slice(0, 400) ?? "",
         });
       }).sort((a, b) => String(a.first).localeCompare(String(b.first))) : [];
       const firstPrompt = t.steps.find((s) => s.kind === "prompt")?.text ?? "";
@@ -427,4 +430,47 @@ export function sessionDetail(root, session, agentId, { projectsDir = path.join(
     if (existsSync(file)) return readTranscript(file);
   }
   return null;
+}
+
+// ---------- the agents page ----------
+
+const firstLine = (text, n = 160) => {
+  const line = String(text ?? "").split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+  return line.length > n ? `${line.slice(0, n)}…` : line;
+};
+const agentName = (type) => String(type ?? "agent").replace(/^workflow-gates:/, "");
+/** Absolute paths shortened to their last three parts: "…/feat-api--01/src/api.ts". */
+const shortPaths = (text) => text.replace(/(?:[A-Za-z]:)?(?:[\\/][^\s\\/"'`:;|&]+){4,}/g, (p) => `…/${p.split(/[\\/]/).slice(-3).join("/")}`);
+const latestStep = (x) => {
+  const step = x.recent?.at(-1);
+  return step ? { text: firstLine(shortPaths(`${step.name}: ${step.summary}`)), at: step.at, error: step.error } : null;
+};
+
+/** "the spec of ", "the tickets of ", "the code of " ... for a reviewer's brief. */
+function reviewWhat(r) {
+  const kind = r.stage ?? r.script?.match(/^review-plan (spec|note|tickets)$/)?.[1] ?? (r.script === "reviewer" && r.branch ? "code" : null);
+  return kind ? `the ${kind} of ` : "";
+}
+
+/**
+ * What the dashboard shows: every session of the last `days` days (main sessions and headless
+ * reviewers), each with its subagents. Each has a name, model, weighted tokens, a one-line brief
+ * of its job, its latest step, and whether it is running. Running sessions first.
+ */
+export function listAgents(root, { days = 1, projectsDir, cfg = null } = {}) {
+  const sessions = listSessions(root, { days, projectsDir, cfg }).map((s) => {
+    const agents = s.subagents.map((a) => ({
+      id: a.agentId, name: agentName(a.type), model: a.models.at(-1) ?? null, tokens: a.tokens,
+      brief: firstLine(a.description) || firstLine(a.task) || agentName(a.type), now: latestStep(a), active: a.active, updated: a.updated,
+    }));
+    const r = s.reviewer;
+    return {
+      id: s.session, kind: r ? "reviewer" : "session", name: r ? `${r.name} reviewer` : "Main session",
+      model: s.models.at(-1) ?? null, tokens: s.tokens, branch: s.branch ?? null,
+      brief: r ? `Reviewing ${reviewWhat(r)}${r.target ?? s.branch ?? "the project"}`
+        : firstLine(s.title) || firstLine(s.prompts.at(-1)) || "Waiting for your first message",
+      now: latestStep(s), active: s.active || agents.some((a) => a.active), updated: s.updated, agents,
+    };
+  });
+  return { sessions: sessions.sort((a, b) => Number(b.active) - Number(a.active) || b.updated.localeCompare(a.updated)) };
 }

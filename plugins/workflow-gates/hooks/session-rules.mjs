@@ -46,10 +46,17 @@ for (const a of ["planner", "implementer", "operator", "gate-engineer"]) {
 }
 for (const s of ["review-plan", "review-worktree", "merge", "review-gates"]) values[`cmd.${s}`] = scriptCmd(s);
 
-values.specReviewers = cfg.review.specReviewers.map((r) => `${r.name} (${r.model}${r.advisory ? ", advice only" : ""})`).join(", ") || "none configured";
+values.specReviewers = cfg.review.specReviewers.filter((r) => !(cfg.review.specReview.skipAdvisory && r.advisory))
+  .map((r) => `${r.name} (${cfg.review.specReview.designModel ?? r.model}${r.advisory ? ", advice only" : ""})`).join(", ") || "none configured";
 // Each code reviewer's own rating rule, for implementer briefs: fewer failed rounds, fewer runs.
 values.reviewerRules = cfg.review.reviewers.map((r) =>
   `- **${r.name}**${r.advisory ? " (advice only, never blocks)" : ""}: ${String(r.rating ?? "").replace(/\{docs\}/g, cfg.projectDocs.join(", ") || "none listed")} Blocks on: ${r.advisory ? "owner decisions only" : r.blocking}.`).join("\n") || "- no code reviewers configured";
+const sr = cfg.review.specReview;
+values.specRoundRules = [
+  sr.maxLines ? `A spec over ${sr.maxLines} lines fails at once, before any reviewer reads it.` : null,
+  sr.designAfterSpec ? "The design reviewers run only once the spec reviewer passes." : null,
+  sr.maxRounds ? `After ${sr.maxRounds} failed rounds in a row the review stops: tell the owner what still blocks, recommend narrowing or splitting the feature, and wait for them to type \`continue <feature>\`.` : null,
+].filter(Boolean).join(" ");
 values.reviewers = cfg.review.reviewers.map((r) => `${r.name} (${r.model}${r.advisory ? ", advice only" : ""})`).join(", ") || "none configured";
 
 // The small-change lane, described only when the project has one.
@@ -83,8 +90,9 @@ if (cfg.dashboard.autoStart && !process.env[cfg.reviewerEnv]) {
   try {
     const { ensureDashboard, stopCommand } = await import("../scripts/lib/dashboard-service.mjs");
     const { url } = await ensureDashboard(cfg);
-    dashboard = `dashboard at ${url}`;
+    dashboard = `dashboard at ${url} (type "dashboard" any time to see it again)`;
     dashboardRules = `\n\n## The owner's dashboard\nA read-only dashboard of this project's work runs at ${url}. Give the owner that address when they ask ` +
+      `(typing \`dashboard\` on its own also shows it, and starts it again if it was stopped) ` +
       `where to watch progress. It keeps running after this session. To stop it, the owner runs this in their own terminal ` +
       `(you can't run it): \`${stopCommand(cfg)}\``;
   } catch (err) {

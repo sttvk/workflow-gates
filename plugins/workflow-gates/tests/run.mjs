@@ -379,8 +379,11 @@ if (win) {
     '  if (process.env.WORKFLOW_REVIEWER !== "1" || !process.argv.includes("--model")) { console.log("not a reviewer run"); process.exit(3); }',
     '  const fs = require("fs");',
     '  const bad = s.includes("BLOCK-IF-BAD") && fs.existsSync("src") && fs.readdirSync("src").some((f) => fs.readFileSync("src/" + f, "utf8").includes("BAD"));',
+    // "SPECFILE=<path> IF=<word>": block when that file holds the word (spec review rounds).
+    '  const sf = s.match(/SPECFILE=(\\S+) IF=(\\w+)/);',
+    '  const specBad = !!sf && fs.existsSync(sf[1]) && fs.readFileSync(sf[1], "utf8").includes(sf[2]);',
     '  if (s.includes("weakens=")) console.log("Summary.\\nVERDICT: weakens=" + (s.includes("WEAKEN-ME") ? 1 : 0));',
-    '  else console.log("## What the customer gets\\nok\\nVERDICT: blocking=" + (s.includes("BLOCK-ME") || bad ? 1 : 0) + " owner_decisions=0");',
+    '  else console.log("## What the customer gets\\nok\\nVERDICT: blocking=" + (s.includes("BLOCK-ME") || bad || specBad ? 1 : 0) + " owner_decisions=0");',
     "});",
   ].join("\n"));
   chmodSync(p(BIN, "claude"), 0o755);
@@ -576,6 +579,14 @@ const detail = dash.sessionDetail(R, "s1", "abc", { projectsDir: PROJECTS });
 check(detail?.steps[0].kind === "brief" && detail.steps[1].summary.endsWith("a.test.ts"), "subagent detail: the orchestrator's brief, then its steps");
 const mainDetail = dash.sessionDetail(R, "s1", null, { projectsDir: PROJECTS });
 check(mainDetail?.steps.find((x) => x.name === "Agent")?.agentId === "abc" && mainDetail.steps.find((x) => x.name === "Bash")?.result?.error, "session detail links the subagent and marks blocked calls");
+// The agents page: one row per session and subagent, with tokens, a one-line brief and the latest step.
+const agentsView = dash.listAgents(R, { projectsDir: PROJECTS, days: 365 * 10 }).sessions;
+const mainRow = agentsView[0];
+const subRow = mainRow?.agents[0];
+check(agentsView.length === 1 && mainRow.name === "Main session" && mainRow.brief === "Build the engine" && mainRow.active === true && mainRow.tokens >= 0 &&
+  mainRow.now?.text === "Bash: git merge x" && mainRow.now.error === true, "agents page: the main session with its brief and latest step", JSON.stringify(mainRow));
+check(subRow?.name === "implementer" && subRow.brief === "Build ticket 01" && subRow.active === false && subRow.model === "claude-sonnet-5-5" &&
+  subRow.now?.text === "Write: …/feat-engine--01/tests/a.test.ts" && typeof subRow.tokens === "number", "agents page: a subagent's name, brief, model, tokens and latest step", JSON.stringify(subRow));
 check(dash.sessionDetail(R, "../s1", null, { projectsDir: PROJECTS }) === null && dash.sessionDetail(R, "s2", null, { projectsDir: PROJECTS }) === null, "session detail: no path tricks, no other project's sessions");
 
 section("K. dashboard server");
@@ -607,6 +618,11 @@ if (!base) {
   check(a.status === 200 && a.type.startsWith("text/html") && a.body.includes("app.js"), "GET / serves the page");
   check((await ask("/app.js")).status === 200 && (await ask("/style.css")).status === 200, "GET the script and styles");
   check((await ask("/api/events")).status === 200 && (await ask("/api/sessions")).status === 200, "GET events and sessions");
+  a = await ask("/api/agents");
+  check(a.status === 200 && Array.isArray(JSON.parse(a.body).sessions), "GET /api/agents", a.body.slice(0, 200));
+  const pageHtml = (await ask("/")).body;
+  check(pageHtml.includes('id="running"') && pageHtml.includes('id="done"') && !pageHtml.includes('id="features"') && !pageHtml.includes('id="events"'),
+    "the page shows running and finished agents only");
   check((await ask("/api/state", { host: "evil.example" })).status === 403, "other host names are refused (DNS rebinding)");
   check((await ask("/api/state", { method: "POST" })).status === 405, "it is read-only: POST refused");
   check((await ask("/api/report?dir=..&file=x.md")).status === 404 && (await ask("/../hooks/lib.mjs")).status === 404, "no files outside the page and the review reports");
@@ -1026,6 +1042,109 @@ section("N. setup from a Claude session");
   check(runSetup(W).status === 1, "refuses outside a git repo");
 }
 
+// ---------- P. spec review rounds (review.specReview) ----------
+
+section("P. fewer tokens in spec reviews");
+if (win) {
+  skipped("spec review rounds (need the fake reviewer)");
+} else {
+  const RENV = { PATH: `${p(TMP, "fakebin")}${path.delimiter}${ENV.PATH}` };
+  const run = (cwd, name, ...args) => node(cwd, [script(name), ...args], RENV);
+  const calls = () => readFileSync(p(TMP, "claude-calls.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const designer = (name, extra) => ({ name, model: "sonnet", skill: null, instructions: `look ${name}`, focus: "f", rating: "r", blocking: "the number of [blocking] findings", ...extra });
+  const useCfg = (specReview, specReviewers = [designer("d1"), designer("d2", { instructions: "SPECFILE={spec} IF=D2BAD" }), designer("perf", { advisory: true })]) =>
+    setCfg({ review: { plan: { spec: { model: "opus", instructions: "SPECFILE={spec} IF=LEADBAD" } }, specReviewers, specReview } });
+  let n = 0;
+  const feature = (text) => {
+    const name = `feat/sr${++n}`;
+    const dir = p(W, `sr${n}`);
+    git(R, "worktree", "add", "-q", "-b", name, dir, "main");
+    const f = { name, dir, spec: p(dir, "specs", "feat", `sr${n}.md`), n };
+    put(f, text);
+    return f;
+  };
+  // Each feature's spec is unique: reviews are keyed by the spec's exact text.
+  const put = (f, text) => write(f.spec, `${text}\nFeature sr${f.n}.\n`);
+  const review = (f) => {
+    const before = calls().length;
+    const r = run(R, "review-plan", "spec", f.dir);
+    return { ...r, ran: calls().slice(before) };
+  };
+
+  // 3. The size limit fails a long spec before any reviewer runs.
+  useCfg({});
+  const big = feature(SPEC + "more detail\n".repeat(320));
+  let r = review(big);
+  check(r.status === 1 && /is \d+ lines; the limit is 300/.test(r.stdout) && r.ran.length === 0, "a spec over 300 lines fails at once, with no AI reviewer run", r.stdout.slice(-300));
+  useCfg({ maxLines: 0 });
+  check(review(big).ran.length > 0, "maxLines 0: no size limit");
+
+  // 2. Design reviewers wait for the spec reviewer.
+  useCfg({});
+  const f2 = feature(SPEC + "LEADBAD\n");
+  r = review(f2);
+  check(r.status === 1 && r.ran.length === 1 && /design reviewers \(d1, d2, perf\): not run yet/.test(r.stdout),
+    "while the spec reviewer blocks, the design reviewers don't run", `${r.ran.length} run(s)\n${r.stdout.slice(-300)}`);
+  put(f2, SPEC);
+  r = review(f2);
+  check(r.status === 0 && r.ran.length === 4 && r.stdout.includes(`approve ${f2.name}`), "once it passes, they all run and the review passes", r.stdout.slice(-300));
+  check(/Start a NEW planner for the fixes/.test(review(feature(SPEC + "LEADBAD\n")).stdout), "a failed round says to start a new planner for the fixes");
+  useCfg({ designAfterSpec: false });
+  check(review(feature(SPEC + "LEADBAD\n")).ran.length === 4, "designAfterSpec false: everyone runs in parallel as before");
+
+  // 4. After maxRounds failed rounds the review stops until the owner types "continue <feature>".
+  useCfg({ maxRounds: 2 });
+  const f4 = feature(SPEC + "LEADBAD 1\n");
+  review(f4);
+  put(f4, SPEC + "LEADBAD 2\n");
+  r = review(f4);
+  check(r.status === 1 && r.stdout.includes(`continue ${f4.name}`), "the last allowed round tells Claude to stop and ask the owner", r.stdout.slice(-300));
+  put(f4, SPEC + "LEADBAD 3\n");
+  r = review(f4);
+  check(r.status === 1 && r.ran.length === 0 && /has failed 2 round\(s\) in a row, so it has stopped/.test(r.stderr), "then the review refuses to run", r.stderr + r.stdout.slice(-200));
+  check(owner("continue working on it") === "" && owner("continue feat/other") === "", "\"continue\" is an ordinary message unless it names a paused feature");
+  expect("blocked", "an agent can't send \"continue <feature>\"", { tool_name: "SendMessage", tool_input: { to: "main", message: `continue ${f4.name}` }, cwd: R });
+  expect("allowed", "agents can still say \"continue with ticket 02\"", { tool_name: "SendMessage", tool_input: { to: "impl", message: "continue with ticket 02" }, cwd: R });
+  const cont = owner(`continue ${f4.name}`);
+  check(cont.includes("2 more spec review round(s) allowed"), "the owner's continue allows more rounds", cont);
+  r = review(f4);
+  check(r.ran.length === 1, "after continue the review runs again");
+  put(f4, SPEC);
+  r = review(f4);
+  check(r.status === 0, "a passing round resets the count");
+  check(lib.readJson(lib.specRoundsFile(R, lib.loadConfig(R), f4.name))?.failed === 0, "the rounds record is back at 0 failed");
+
+  // 5. carryOverLines: a design reviewer that passed isn't run again after a small spec change.
+  useCfg({ carryOverLines: 5 });
+  const f5 = feature(SPEC + "D2BAD\n");
+  r = review(f5);
+  check(r.status === 1 && r.ran.length === 4, "round 1: everyone runs, d2 blocks", r.stdout.slice(-300));
+  put(f5, SPEC + "fixed\n");
+  r = review(f5);
+  const names = r.ran.map((c) => c.reviewer).sort().join();
+  check(r.status === 0 && names === "d2,spec" && /✓ d1: passed on spec [0-9a-f]{8}; not run again: the spec changed by 2 line\(s\)/.test(r.stdout),
+    "round 2: the passes of d1 and perf carry over; the spec reviewer and d2 run", `${names}\n${r.stdout.slice(-400)}`);
+  useCfg({});
+  const f5b = feature(SPEC + "D2BAD\n");
+  review(f5b);
+  put(f5b, SPEC + "fixed\n");
+  check(review(f5b).ran.length === 4, "carryOverLines 0 (the default): every reviewer runs again");
+
+  // 6. designModel and skipAdvisory.
+  useCfg({ designModel: "haiku", skipAdvisory: true });
+  r = review(feature(SPEC));
+  const models = r.ran.filter((c) => c.reviewer !== "spec").map((c) => c.argv[c.argv.indexOf("--model") + 1]);
+  check(r.status === 0 && r.ran.length === 3 && !r.ran.some((c) => c.reviewer === "perf") && models.every((m) => m === "haiku"),
+    "designModel runs every design reviewer on that model; skipAdvisory skips performance", JSON.stringify(r.ran.map((c) => c.reviewer)));
+  const rules = JSON.parse(runHook("session-rules", { cwd: R }, { project: R }).stdout).hookSpecificOutput.additionalContext;
+  check(rules.includes("d1 (haiku)") && !rules.includes("perf (") && /A spec over 300 lines fails at once/.test(rules) && /A new planner for every fix round/.test(rules),
+    "the rules show the spec review settings and the fresh-planner rule");
+  let bad = "";
+  try { lib.resolveConfig({ review: { specReview: { maxRounds: -1 } } }, R); } catch (e) { bad = e.message; }
+  check(/review\.specReview/.test(bad), "a bad specReview value breaks the config (fails closed)");
+  writeFileSync(cfgFile, JSON.stringify(baseCfg, null, 2));
+}
+
 // ---------- O. the dashboard as a background service ----------
 
 section("O. dashboard started at session start");
@@ -1069,6 +1188,22 @@ section("O. dashboard started at session start");
   check(stop1.status === 0 && /Stopped the dashboard/.test(stop1.stdout) && (await getStatus(url1)) === 0 && !existsSync(svc.stateFile(dcfg)),
     "--stop stops it and clears its record", stop1.stdout + stop1.stderr);
   check(/No dashboard is running/.test(node(DB, [script("dashboard"), DB, "--stop"]).stdout), "--stop with nothing running says so");
+
+  // Typing "dashboard" shows the address, starting it again if it was stopped; Claude never sees the message.
+  const typeIt = (prompt, env = {}) => runHook("owner-commands", { prompt, cwd: DB }, { project: DB, env }).stdout;
+  const d1 = JSON.parse(typeIt("dashboard") || "{}");
+  const urlD = urlIn(d1.reason);
+  const stD = svc.readState(dcfg);
+  if (stD) started.add(stD.pid);
+  check(d1.decision === "block" && urlD && /started it again/.test(d1.reason) && (await getStatus(urlD)) === 200,
+    "typing dashboard starts a stopped dashboard and shows its address", JSON.stringify(d1));
+  const d2 = JSON.parse(typeIt("/workflow-gates:dashboard") || "{}");
+  check(d2.decision === "block" && urlIn(d2.reason) === urlD && !/started it again/.test(d2.reason) && svc.readState(dcfg)?.pid === stD?.pid,
+    "/workflow-gates:dashboard shows the running one's address", JSON.stringify(d2));
+  check(typeIt("open the dashboard please") === "" && typeIt("dashboard", { [dcfg.reviewerEnv]: "1" }) === "",
+    "other messages, and reviewer sessions, are left alone");
+  check(/type "dashboard" any time/.test(session().systemMessage ?? ""), "session start says how to see the address again");
+  node(DB, [script("dashboard"), DB, "--stop"]);
 
   const rev = session({ [dcfg.reviewerEnv]: "1" });
   check(!/dashboard/.test(rev.systemMessage ?? "") && !existsSync(svc.stateFile(dcfg)), "headless reviewer sessions don't start it");

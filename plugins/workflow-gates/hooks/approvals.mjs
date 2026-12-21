@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:
 import path from "node:path";
 import {
   featureOf, specPaths, readJson, approvalFile, planReceipt, blobOfFile, allCheckouts, currentBranch,
-  recordsDir, scriptCmd, isSmallChange, revokedFile,
+  recordsDir, scriptCmd, isSmallChange, revokedFile, specRoundsFile,
 } from "./lib.mjs";
 
 /**
@@ -70,6 +70,39 @@ export function approveSpec(root, feature, cfg, by) {
       "files). Any edit to it voids the approval. " +
       (small ? "Next: the implementer makes the change test-first on this branch, then the code review."
         : "Next: the planner writes the tickets, then the tickets review."),
+  };
+}
+
+/**
+ * Allow more spec review rounds after review.specReview.maxRounds failed in a row: the owner has
+ * heard the remaining problems and wants the agents to keep going. Returns { ok, forOwner, forClaude }.
+ */
+/** True when `feature`'s spec review has used up its rounds and waits for the owner's "continue". */
+export function specReviewPaused(root, feature, cfg) {
+  const { maxRounds } = cfg.review.specReview;
+  const rounds = readJson(specRoundsFile(root, cfg, feature));
+  return !!maxRounds && !!rounds && rounds.failed >= (rounds.base ?? 0) + maxRounds;
+}
+
+export function continueSpecReview(root, feature, cfg) {
+  const { maxRounds } = cfg.review.specReview;
+  const file = specRoundsFile(root, cfg, feature);
+  const rounds = readJson(file);
+  if (!specReviewPaused(root, feature, cfg)) {
+    return {
+      ok: false,
+      forOwner: `✗ Nothing to continue: the spec review of ${feature} isn't paused.`,
+      forClaude: `The owner typed "continue ${feature}", but its spec review isn't paused, so nothing changed.`,
+    };
+  }
+  // The next maxRounds failed rounds are allowed, counted from here.
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ ...rounds, base: rounds.failed, continuedAt: new Date().toISOString() }, null, 2));
+  return {
+    ok: true,
+    forOwner: `✓ ${feature}: ${maxRounds} more spec review round(s) allowed.`,
+    forClaude: `The owner typed "continue ${feature}": ${maxRounds} more spec review round(s) are allowed (the hook recorded it). ` +
+      "Apply any direction they gave (for example a narrower scope), start a new planner for the fixes, and run the spec review again.",
   };
 }
 

@@ -136,11 +136,15 @@ are accepted.
    The main checkout stays on main.
 3. **Spec:** the planner writes `specs/feat/invoice-export.md`, ending with `## Owner Decisions`.
 4. **Spec review:** the operator runs `node "<plugin>/scripts/review-plan.mjs" spec <worktree>`.
-   - An Opus spec reviewer and four design reviewers read it: security, architecture, clean code,
-     and performance (advice only).
+   - A spec over 300 lines fails at once, before any AI reviewer reads it.
+   - An Opus spec reviewer reads it first. Once it passes, four design reviewers read it: security,
+     architecture, clean code, and performance (advice only).
    - You get a brief: what the customer gets, decisions needed, decisions recorded, worked examples,
      and problems the agents will fix.
-   - The planner fixes the problems; your answers go into the spec; the review runs again.
+   - A **new** planner fixes the problems each round; your answers go into the spec; the review runs again.
+   - After 3 failed rounds in a row the review stops. Claude tells you what's still blocking and
+     suggests narrowing the feature; `continue feat/invoice-export` allows 3 more rounds.
+   - See [Spec reviews and tokens](#spec-reviews-and-tokens).
 5. **Approval:** you type `approve feat/invoice-export`. You see `✓ Approved ...` and the decisions you
    approved. Any later edit to the spec cancels it. `revoke feat/invoice-export` takes it back.
    Approving before the review passes gets `✗ Not approved: ...` with the reason.
@@ -168,8 +172,9 @@ Agents may only run those four scripts (`review-plan`, `review-worktree`, `revie
 ```sh
 node "<plugin>/scripts/approve.mjs" feat/invoice-export
 node "<plugin>/scripts/approve.mjs" --revoke feat/invoice-export
+node "<plugin>/scripts/approve.mjs" --continue feat/invoice-export
 ```
-Same checks as typing `approve` in chat. Refuses inside a Claude session; agents are blocked from it.
+Same checks as typing `approve` (or `revoke`, `continue`) in chat. Refuses inside a Claude session; agents are blocked from it.
 
 ## What gets blocked
 
@@ -191,7 +196,9 @@ Agents are told: **if a gate blocks, stop and tell the owner; never work around 
 | `Blocked: this command changes or runs a protected path ...` | A shell command that writes to, deletes or runs something protected (reading is fine), including owner-only plugin scripts | Nothing, or the gate-change flow. |
 | `Blocked (not allowed): <reason>` | A way around the review: `core.hooksPath`, `git update-ref`, the reviewer or bypass variables, `git merge`, the review records, starting another Claude session, `apply-gates`, a copy of the review scripts or plugin | Nothing. Merges go through `merge.mjs`. |
 | `Blocked: subagent type "<type>" is not allowed here.` / `Blocked: the <agent> agent runs on <model>.` | Agent allow-list and model pins | Nothing, or change `agents` through a gate change. |
-| `Blocked: <tool> may not send "approve" or "revoke".` | Scheduled prompts and messages can't carry your commands | Only you type them. |
+| `Blocked: <tool> may not send "approve", "revoke" or "continue".` | Scheduled prompts and messages can't carry your commands | Only you type them. |
+| `✗ specs/<feature>.md is N lines; the limit is 300` (spec review) | The spec is too long to review cheaply | Nothing: the planner shortens it or proposes a split. |
+| `The spec review of <feature> has failed N round(s) in a row, so it has stopped` | The round limit | Hear what's blocking, narrow the scope if you like, then type `continue <feature>`. |
 | `You may not finish until the tests pass.` | Tests-green gate on Stop and SubagentStop | Nothing: the agent fixes the code. Claude Code stops re-blocking after 8 tries in a row. |
 | `Blocked: the workflow gate hook crashed (...)` / `Blocked: workflow-gates: the <hook> hook failed (...)` | A gate failed, so it blocks rather than allows | Usually a broken `.claude/workflow.json` or plugin install. |
 | `[review gate] main can only move to reviewed code ...` (from git) | The git hook refused a commit, merge or reset on main | Review and merge through the scripts. Emergency: [bypass](#emergency-bypass). |
@@ -230,7 +237,7 @@ its default and a comment; [examples/web-app](../examples/web-app/) shows a fill
 | `agents` | planner opus, gate-engineer opus, implementer sonnet, operator haiku, Explore, Plan, claude-code-guide, web-fetch | Subagent allow-list and model pins (replaces the default list if set) |
 | `ownerDecisions` | generic | What reviewers escalate to the owner |
 | `dashboard` | `autoStart: true`, `port: 4317` | Start the read-only dashboard at session start; the first port tried |
-| `review` | see [Reviewers](#reviewers) | `reviewers`, `specReviewers`, `fixRounds`, `plan` (spec, note, tickets, gates) |
+| `review` | see [Reviewers](#reviewers) | `reviewers`, `specReviewers`, `fixRounds`, `specReview` ([spec reviews and tokens](#spec-reviews-and-tokens)), `plan` (spec, note, tickets, gates) |
 
 ## The gates
 | When | Gate | Blocks |
@@ -276,6 +283,30 @@ Reviewers aren't subagents. The review scripts start each one as its own headles
   - `maxLines: 0` and `reuseReviewsAfterRebase: false` make every reviewer judge the final code.
     See decisions 0003 and 0004.
 
+### Spec reviews and tokens
+Spec reviews are where planning tokens go: every round, every reviewer reads the whole spec and the
+project docs. `review.specReview` (decision 0005) keeps that down. Small-change notes skip all of it.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `maxLines` | `300` | A longer spec fails at once, before any AI reviewer runs, and the planner has to shorten it or split the feature. `0`: no limit. |
+| `designAfterSpec` | `true` | The design reviewers run only once the spec reviewer passes, instead of alongside it every round. |
+| `maxRounds` | `3` | After this many failed AI rounds in a row the review refuses to run until you type `continue <feature>` (or run `approve.mjs --continue <feature>`), which allows that many more. A passing round resets the count. `0`: no limit. |
+| `carryOverLines` | `0` (off) | Above 0: a design reviewer that passed isn't run again while the spec changed by at most this many lines since its pass, with the same prompt, model and docs. |
+| `designModel` | `null` (off) | A model, e.g. `"sonnet"`, that every design reviewer runs on instead of its own. |
+| `skipAdvisory` | `false` (off) | `true`: advice-only design reviewers (performance by default) don't run on specs. |
+
+The last three trade some review strength for tokens, so they're off unless you turn them on.
+
+`continue` counts as a command only when it's followed by a branch name with a `/`
+(`continue feat/x`) and that feature's review is paused; "continue working" is an ordinary
+message. Agents can't send `continue <branch>` to another session.
+
+The rules also tell the orchestrator to brief a **new planner for every fix round**, with only the
+spec, the review reports and any new owner answers. A planner continued round after round re-reads
+its whole history on every step; that was the largest single cost measured. This is an instruction,
+not a hook: Claude Code doesn't tell hooks which agent a message goes to.
+
 ## Small changes
 - **Branches:** names starting with a `smallChanges.prefixes` entry (`fix/`, `chore/`), without
   the ticket separator.
@@ -295,6 +326,12 @@ the project's dashboard runs:
 - Headless reviewer sessions never start it.
 - A dashboard from an older plugin version is replaced by the current one.
 - If it can't start, the session start says so and gives the command to start it by hand.
+
+**Getting the address later.** Type `dashboard` on its own (or `/workflow-gates:dashboard`) as a
+message. The plugin's UserPromptSubmit hook answers with the address and drops the message, so it
+never reaches Claude and costs no tokens. If the dashboard isn't running (stopped, or
+`autoStart` is off), it starts it first. Any other message mentioning the dashboard goes to Claude
+as usual; Claude also has the address in its rules.
 
 Where it runs is recorded in `.git/<recordsPrefix>-state/dashboard.json` (its log is
 `dashboard.log` next to it). Before reusing or stopping it, the plugin asks the server itself
@@ -319,15 +356,18 @@ stop your dashboard. A program on your machine could stop it, which only closes 
 **What it is:**
 - Serves `http://127.0.0.1:<port>/`, GET only, to requests addressed to `127.0.0.1` or `localhost`.
   It refreshes every 3 seconds.
-- **Features:** one line per feature: spec, spec review, approval, tickets, then one branch per
-  ticket (build, review, on main). Green passed, white in progress, amber waiting for you, red failed.
-- **Agents now:** each Claude Code session in the project, your last message, and its subagents' steps.
-- **Gate log:** every gate decision with who, what and why.
-- **Token use:** today, 7 or 30 days, in weighted tokens (cache reads 0.1x, cache writes 1.25x or
-  2x, output 5x), split by model, stage, reviewer, feature and ticket. No dollar figures.
+- **Running now:** every agent working in the project: your Claude Code sessions, their subagents
+  (planner, implementer, operator…) under them, and headless reviewers. For each: its model, the
+  tokens it has used so far, a one-line brief of its job (the subagent's task, the reviewer's target,
+  or the session's title), and its latest step. An agent counts as running if its transcript changed
+  in the last 5 minutes.
+- **Finished today:** the last 12 agents that stopped in the past 24 hours, in the same form.
+- Tokens are weighted: each counted at its price relative to a fresh input token (cache reads 0.1x,
+  cache writes 1.25x or 2x, output 5x). No dollar figures. Totals by model, stage, reviewer, feature
+  and ticket are still served as JSON at `/api/usage?days=7` (1 to 90 days).
 
-Data comes from the records in `.git/`, the event log in `.git/<recordsPrefix>-events/`, and
-Claude Code's transcripts in `~/.claude/projects/`. The event log can hold commands and file paths;
+Data comes from Claude Code's transcripts in `~/.claude/projects/` and, to name reviewers, the event
+log in `.git/<recordsPrefix>-events/`. The event log can hold commands and file paths;
 it stays in your local `.git`, which git never pushes. There are no approve or merge buttons (decision 0002).
 
 ## Changing the gates
@@ -445,7 +485,10 @@ Check these by hand in a live Claude Code session:
 - Hooks firing in a real session: rules at start, a real Write blocked, a subagent stop blocked on failing tests.
 - The background dashboard: how its address shows at session start, and that it keeps running after
   Claude Code closes.
+- Typing `/workflow-gates:dashboard`: whether Claude Code passes the slash command to the
+  UserPromptSubmit hook (then the hook answers it) or only runs the skill (then Claude gives the
+  address from its rules). Plain `dashboard` goes through the hook either way.
 - Real AI reviewers (`claude -p`) through the review scripts.
 - Whether hooks get plugin agent names as `workflow-gates:<name>` or `<name>` (both are allowed),
   and whether subagent hook input carries `agent_id` and `agent_type`.
-- Plugin paths with spaces, Windows, and the dashboard on a phone-sized screen.
+- Plugin paths with spaces and Windows.

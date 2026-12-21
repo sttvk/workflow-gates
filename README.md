@@ -53,6 +53,10 @@ From there, agents split the work into tickets, build each one test-first, run t
 AI reviewers (correctness, security, architecture, clean code, performance), and merge to main.
 You're only asked business questions. `revoke feat/invoice-export` takes an approval back.
 
+If the spec review fails 3 rounds in a row, it stops so tokens aren't spent on an endless loop.
+Claude tells you what's still blocking and suggests how to narrow the feature. To let the agents
+keep going, type `continue feat/invoice-export`.
+
 **A small fix** (bug fix, dependency update, small internal change):
 
 ```
@@ -67,14 +71,19 @@ It gets a short note instead of a full spec. Approve it with `approve fix/<name>
 Each session starts the dashboard and shows its address:
 
 ```
-workflow-gates: dashboard at http://127.0.0.1:4317/
+workflow-gates: dashboard at http://127.0.0.1:4317/ (type "dashboard" any time to see it again)
 ```
 
-Open it to see each feature's progress, which agents are working and on what, everything the
-plugin allowed or blocked, and token use. It only shows; you still approve in Claude.
+To get the address later, type `dashboard` (or `/workflow-gates:dashboard`) as a message. The
+plugin answers it at once without Claude, so it costs no tokens, and starts the dashboard again
+if it was stopped.
+
+Open it to see which agents are running, how many tokens each has used, and one line on what
+each is doing. It only shows; you still approve in Claude.
 
 It keeps running in the background, shared by all sessions in the project. Click **Stop
-dashboard** at the top of the page to stop it; it starts again with your next session.
+dashboard** at the top of the page to stop it; it starts again with your next session, or when
+you type `dashboard`.
 
 ## Settings
 
@@ -88,6 +97,7 @@ edit and commit it yourself. The ones you're most likely to change:
 | `structure` | Allowed code folders and import rules |
 | `smallChanges` | The small-fix lane: size limits, auto-approve |
 | `review.reviewers` | The AI reviewers and what they block on |
+| `review.specReview` | Spec size limit (300 lines), rounds before asking you (3), and token savers |
 | `dashboard` | `{"autoStart": false}` stops it starting on its own |
 
 All options: [REFERENCE.md](plugins/workflow-gates/docs/REFERENCE.md#configuration).

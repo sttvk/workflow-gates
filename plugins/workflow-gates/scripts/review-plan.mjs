@@ -12,10 +12,13 @@
 //          Passes with 0 of each. Keyed by the spec's exact contents.
 // tickets: needs the approved spec and committed tickets; a reviewer checks coverage,
 //          order and size. Keyed by the exact committed tickets folder.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   git, currentBranch, reviewDir, featureOf, specPaths, blobOfFile, approvalFile, planReceipt, readJson, scriptCmd, logEvent, isSmallChange,
+  specRoundsFile,
 } from "../hooks/lib.mjs";
 import { checkSpecSections } from "./lib/static-checks.mjs";
 import { fill, runReview } from "./lib/reviewers.mjs";
@@ -46,16 +49,25 @@ if (kind === "spec") {
   hash = git(["rev-parse", "-q", "--verify", `HEAD:${tickets}`], root) ?? die(`No tickets committed in ${tickets}/.`);
 }
 
+// A feature spec's rounds (review.specReview): how many AI rounds failed, and the design reviewers' last passes.
+const sr = cfg.review.specReview;
+const featureSpec = kind === "spec" && !small;
+const roundsFile = specRoundsFile(root, cfg, feature);
+const rounds = featureSpec ? (readJson(roundsFile) ?? { feature, failed: 0, base: 0, passes: {} }) : null;
+
 const outDir = reviewDir(root, cfg, `${kind}-${hash}`);
 const receiptFile = planReceipt(root, cfg, kind, hash);
 const old = readJson(receiptFile);
 if (old?.passed) {
   // Mark it as the newest review again, so "approve" picks this version.
   writeFileSync(receiptFile, JSON.stringify({ ...old, at: new Date().toISOString() }, null, 2));
+  // A version that passed before (e.g. the spec went back to it): the failed rounds are over.
+  if (featureSpec && rounds.failed) writeFileSync(roundsFile, JSON.stringify({ ...rounds, failed: 0, base: 0 }, null, 2));
   console.log(`✓ Already reviewed and passed: ${receiptFile}`);
   if (kind === "spec") console.log(autoApproved() ? "\nSmall changes are approved by this review here: the implementer can start." : `\nAsk the owner to type: approve ${feature}`);
   process.exit(0);
 }
+if (featureSpec && sr.maxRounds && rounds.failed >= (rounds.base ?? 0) + sr.maxRounds) die(pausedMessage());
 mkdirSync(outDir, { recursive: true });
 console.log(`Reviewing the ${kind} of ${feature} (${hash.slice(0, 12)})\n`);
 
@@ -71,6 +83,14 @@ if (kind === "spec") {
   if (!files.length) problems.push(`no ticket files in ${tickets}/`);
   if (bad.length) problems.push(`ticket files must be named NN-slug.md: ${bad.join(", ")}`);
 }
+if (featureSpec && sr.maxLines) {
+  const lines = readFileSync(path.join(root, spec), "utf8").replace(/\n$/, "").split("\n").length;
+  if (lines > sr.maxLines) {
+    problems.push(`${spec} is ${lines} lines; the limit is ${sr.maxLines} (review.specReview.maxLines). Make it shorter: keep the ` +
+      "requirements, worked examples and decisions, and cut background the project docs already cover. If it is still too long, " +
+      "the feature is too big: split it into smaller features and ask the owner which comes first");
+  }
+}
 if (problems.length) {
   for (const p of problems) console.log(`✗ ${p}`);
   writeReceipt({ passed: false, blocking: problems.length, decisions: 0, problems });
@@ -80,8 +100,10 @@ if (problems.length) {
 // ---------- AI reviewers ----------
 //
 // The plan reviewer (spec, note or tickets) finds gaps and writes the owner's brief. A feature's
-// spec is also read, in parallel, by the design reviewers (review.specReviewers: security,
-// architecture, clean-code, performance by default), so design problems are caught before code.
+// spec is also read by the design reviewers (review.specReviewers: security, architecture,
+// clean-code, performance by default), so design problems are caught before code. With
+// review.specReview.designAfterSpec they run only once the spec reviewer passes: while the spec
+// still has gaps, their runs would mostly be spent again next round.
 // The review passes only when every non-advisory reviewer has 0 [blocking] and nobody has an open
 // [owner-decision].
 
@@ -94,13 +116,15 @@ const lead = {
     fill(r.instructions, values),
     "You are an independent reviewer. You did not write this, and you must not edit any files.",
     "Tag every problem [blocking] or [advisory]. Blocking means an implementer would build the wrong thing or have to guess.",
+    "List every blocking problem you find in this one review, so they can all be fixed in one round.",
     cfg.ownerDecisions,
     VERDICT.replace("<BLOCKING>", "<number of [blocking] items>"),
   ].join("\n\n"),
 };
-const design = kind === "spec" && !small ? cfg.review.specReviewers.map((d) => ({
-  name: d.name, model: d.model, advisory: !!d.advisory, label: `${d.name} (spec of ${feature})`,
-  prompt: [
+const docsKey = [specPathsDocs()].flat().map((d) => `${d}=${blobOfFile(root, d) ?? "-"}`);
+const design = featureSpec ? cfg.review.specReviewers.filter((d) => !(sr.skipAdvisory && d.advisory)).map((d) => {
+  const model = sr.designModel ?? d.model;
+  const prompt = [
     d.skill ? `Use the ${d.skill} skill to review the design in the spec at ${spec}.` : null,
     fill(d.instructions, values),
     `Focus on ${fill(d.focus, values)}.`,
@@ -110,10 +134,14 @@ const design = kind === "spec" && !small ? cfg.review.specReviewers.map((d) => (
     d.rating,
     cfg.ownerDecisions,
     VERDICT.replace("<BLOCKING>", `<${d.blocking}>`),
-  ].filter(Boolean).join("\n\n"),
-})) : [];
+  ].filter(Boolean).join("\n\n");
+  const promptKey = createHash("sha256").update(JSON.stringify({ model, prompt, docsKey })).digest("hex");
+  return { name: d.name, model, advisory: !!d.advisory, label: `${d.name} (spec of ${feature})`, prompt, promptKey };
+}) : [];
 
-const runs = await Promise.all([lead, ...design].map(async (x) => {
+if (featureSpec) writeFileSync(path.join(outDir, "spec.md"), readFileSync(path.join(root, spec))); // for later rounds' carry-over
+
+async function run(x) {
   if (!x.model) return { ...x, ok: false, verdict: null, output: "", detail: `no model set for "${x.name}" in .claude/workflow.json` };
   const res = await runReview({ name: x.name, model: x.model, prompt: x.prompt, cwd: root, outDir, keys: ["blocking", "owner_decisions"], cfg, label: x.label });
   const v = res.verdict;
@@ -121,37 +149,65 @@ const runs = await Promise.all([lead, ...design].map(async (x) => {
   const detail = !v ? `no VERDICT line, so it can't be trusted (report: ${res.report})`
     : x.advisory ? `${v.blocking} finding(s) to consider (advice only), ${v.owner_decisions} owner decision(s) [${x.model}] (report: ${res.report})`
       : `${v.blocking} blocking, ${v.owner_decisions} owner decision(s) [${x.model}] (report: ${res.report})`;
-  return { ...x, ...res, ok, detail };
-}));
+  return { ...x, ...res, ok, ran: true, detail };
+}
+
+/** A design reviewer's earlier pass that still holds (review.specReview.carryOverLines), or null. */
+function carried(x) {
+  const was = rounds?.passes?.[x.name];
+  if (!(sr.carryOverLines > 0) || !was || was.promptKey !== x.promptKey) return null;
+  const lines = specLinesSince(was.blob);
+  if (lines === null || lines > sr.carryOverLines) return null;
+  return {
+    ...x, ok: true, carried: true, verdict: { blocking: 0, owner_decisions: 0 }, output: "", report: was.report ?? null, sessionId: was.sessionId ?? null,
+    detail: `passed on spec ${was.blob.slice(0, 8)}; not run again: the spec changed by ${lines} line(s) since (limit ${sr.carryOverLines})`,
+  };
+}
+
+let runs;
+let designWaiting = false;
+if (featureSpec && sr.designAfterSpec) {
+  const first = await run(lead);
+  designWaiting = !first.ok && design.length > 0;
+  runs = [first, ...(designWaiting ? [] : await Promise.all(design.map((x) => carried(x) ?? run(x))))];
+} else {
+  runs = await Promise.all([run(lead), ...design.map((x) => carried(x) ?? run(x))]);
+}
 
 // Totals: a missing verdict counts as one blocking problem; advisory findings don't count.
 const blocking = runs.reduce((n, x) => n + (!x.verdict ? 1 : x.advisory ? 0 : x.verdict.blocking), 0);
 const decisions = runs.reduce((n, x) => n + (x.verdict?.owner_decisions ?? 0), 0);
-const passed = runs.every((x) => x.ok);
-const reviewers = runs.map(({ name, model, advisory, ok, detail, sessionId, report }) => ({ name, model, advisory, ok, detail, sessionId: sessionId ?? null, report }));
-writeReceipt({ passed, blocking, decisions, sessionId: runs[0].sessionId ?? null, model: r.model, reviewers });
+const passed = runs.every((x) => x.ok) && !designWaiting;
+const reviewers = runs.map(({ name, model, advisory, ok, detail, sessionId, report, carried: c }) =>
+  ({ name, model, advisory, ok, detail, sessionId: sessionId ?? null, report, carried: !!c }));
+writeReceipt({ passed, blocking, decisions, sessionId: runs[0].sessionId ?? null, model: r.model, reviewers, designWaiting });
 for (const x of runs.slice(1)) {
   logEvent(root, cfg, {
     kind: "review", script: "reviewer", stage: "spec", reviewer: x.name, model: x.model, target: feature, branch,
     session: x.sessionId ?? null, decision: x.ok ? "pass" : "fail", reason: x.detail,
   });
 }
+if (featureSpec) recordRound();
 
 console.log(runs[0].output.trim());
-for (const x of runs.slice(1)) {
+for (const x of runs.slice(1).filter((y) => !y.carried)) {
   console.log(`\n\n## ${x.name} reviewer on the design (${x.model}${x.advisory ? ", advice only" : ""}): ${x.ok ? "passed" : "not passed"}\n`);
   console.log(x.output.trim());
 }
 console.log(`\nReports: ${outDir}`);
 for (const x of runs) console.log(`${x.ok ? "✓" : "✗"} ${x.name}: ${x.detail}`);
+if (designWaiting) console.log(`- design reviewers (${design.map((x) => x.name).join(", ")}): not run yet; they run once the spec reviewer passes`);
 console.log(`${passed ? "✓ PASSED" : "✗ FAILED"}: ${blocking} blocking, ${decisions} owner decision(s)`);
 if (kind === "spec") {
+  const left = featureSpec && sr.maxRounds ? (rounds.base ?? 0) + sr.maxRounds - rounds.failed : null;
   console.log(passed
     ? autoApproved() ? "\n✓ Approved automatically (small-change lane). Give the owner the brief above in one line; the implementer can start."
       : `\nGive the owner the brief above and ask them to type: approve ${feature}`
-    : "\nFix the blocking items from every reviewer above. Ask the owner each [owner-decision], from the brief's 'Decisions needed' " +
-      "and from the design reviewers, in plain business terms with your recommendation; record their answers in the spec's " +
-      "Owner Decisions section, and run this review again.");
+    : left === 0 ? `\n${pausedMessage()}`
+      : "\nFix the blocking items from every reviewer above. Start a NEW planner for the fixes; don't continue the one that wrote " +
+        `the spec. Brief it with the spec path and the report folder above, nothing else from earlier rounds. Ask the owner each [owner-decision], from the brief's 'Decisions needed' ` +
+        "and from the design reviewers, in plain business terms with your recommendation; record their answers in the spec's " +
+        `Owner Decisions section, and run this review again.${left !== null ? ` ${left} failed round(s) left before the review stops and the owner decides.` : ""}`);
 } else if (passed) {
   console.log(`\nCreate one worktree per ticket from this commit: git worktree add <path> -b ${feature}${cfg.ticketSeparator}<NN>`);
 }
@@ -175,4 +231,42 @@ function ownerDecisionsSection() {
   const text = readFileSync(path.join(root, spec), "utf8");
   const m = text.match(/^#{1,3}\s+Owner Decisions\s*$([\s\S]*?)(?=^#{1,3}\s|(?![\s\S]))/im);
   return m?.[1].trim() ?? "";
+}
+
+/** The documents a design reviewer judges the spec against: a change to one runs it again. */
+function specPathsDocs() {
+  return ["CLAUDE.md", ...cfg.projectDocs];
+}
+
+/** Lines changed in the spec since version `blob` (from the copy kept with that review), or null if unknown. */
+function specLinesSince(blob) {
+  const old = path.join(reviewDir(root, cfg, `spec-${blob}`), "spec.md");
+  if (!existsSync(old)) return null;
+  const res = spawnSync("git", ["diff", "--no-index", "--numstat", old, path.join(root, spec)], { encoding: "utf8" });
+  if (res.status !== 0 && res.status !== 1) return null;
+  return res.stdout.split("\n").filter(Boolean).reduce((n, row) => {
+    const [add, del] = row.split("\t");
+    return n + (Number(add) || 0) + (Number(del) || 0);
+  }, 0);
+}
+
+/** Count this AI round, and keep each design reviewer's pass for carry-over. */
+function recordRound() {
+  const next = { ...rounds, feature, passes: { ...rounds.passes }, lastReports: outDir, at: new Date().toISOString() };
+  if (passed) Object.assign(next, { failed: 0, base: 0 });
+  else next.failed = (rounds.failed ?? 0) + 1;
+  for (const x of runs.slice(1)) {
+    if (x.carried) continue;
+    if (x.ok) next.passes[x.name] = { blob: specBlob, promptKey: x.promptKey, report: x.report, sessionId: x.sessionId ?? null };
+    else delete next.passes[x.name];
+  }
+  mkdirSync(path.dirname(roundsFile), { recursive: true });
+  writeFileSync(roundsFile, JSON.stringify(next, null, 2));
+  Object.assign(rounds, next);
+}
+
+function pausedMessage() {
+  return `The spec review of ${feature} has failed ${rounds.failed} round(s) in a row, so it has stopped (review.specReview.maxRounds = ${sr.maxRounds}). ` +
+    `Don't fix and run it again yet. Tell the owner in plain words what is still blocking${rounds.lastReports ? ` (the latest reports are in ${rounds.lastReports})` : ""}, ` +
+    `recommend how to narrow the scope or split the feature, and ask them to type: continue ${feature}`;
 }

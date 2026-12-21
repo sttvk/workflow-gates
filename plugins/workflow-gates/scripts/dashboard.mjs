@@ -21,7 +21,7 @@ import { readFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { PLUGIN_ROOT } from "../hooks/lib.mjs";
-import { buildState, readEvents, listSessions, sessionDetail, readReport } from "./lib/dashboard-data.mjs";
+import { buildState, readEvents, listAgents, listSessions, sessionDetail, readReport } from "./lib/dashboard-data.mjs";
 import { clearState, running, stopDashboard, whoami, writeState } from "./lib/dashboard-service.mjs";
 import { die, openProject } from "./lib/project.mjs";
 import { buildUsage } from "./lib/usage.mjs";
@@ -115,6 +115,7 @@ const server = http.createServer((req, res) => {
     const cfg = config();
     const days = Math.min(Math.max(Number(url.searchParams.get("days")) || 2, 1), 30);
     switch (url.pathname) {
+      case "/api/agents": return send(res, 200, listAgents(root, { cfg, ...transcripts }));
       case "/api/state": return send(res, 200, buildState(root, cfg));
       case "/api/events": return send(res, 200, readEvents(root, cfg, { days }));
       case "/api/usage": {

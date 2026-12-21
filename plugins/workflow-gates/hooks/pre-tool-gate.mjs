@@ -5,7 +5,7 @@
 //   D. Self-protect   - never touch the gates, this plugin, .git/ (reviews, approvals) or *.approved,
 //                       and never get around the review gate on main
 //   E. Agents         - only allowed subagent types, each pinned to its model
-//   F. Messages       - scheduled prompts and messages may not carry "approve"/"revoke"
+//   F. Messages       - scheduled prompts and messages may not carry "approve"/"revoke"/"continue"
 // Exit 0 = allow. Exit 2 = block; stderr is shown to Claude as the reason.
 // No .claude/workflow.json in the project: everything is allowed (the plugin is off there).
 import { existsSync, globSync } from "node:fs";
@@ -445,8 +445,9 @@ function strings(value) {
 
 function checkMessageTool(tool, args) {
   // Same shape the approval hook accepts: the word at the start of any line, then whitespace.
-  if (strings(args).some((s) => /(^|[\r\n])[\s﻿​]*(approve|revoke)\s+\S/i.test(s))) {
-    block(`Blocked: ${tool} may not send "approve" or "revoke". Only the owner types those.`);
+  // "continue" only with a branch name (continue feat/x), so "continue with ticket 02" still goes through.
+  if (strings(args).some((s) => /(^|[\r\n])[\s﻿​]*((approve|revoke)\s+\S|continue\s+\S*\/)/i.test(s))) {
+    block(`Blocked: ${tool} may not send "approve", "revoke" or "continue". Only the owner types those.`);
   }
 }
 

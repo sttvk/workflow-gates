@@ -11,66 +11,28 @@
   <header class="top">
     <div class="ident">
       <h1 id="project">Workflow gates</h1>
-      <p id="main-line" class="quiet"></p>
+      <p id="summary" class="quiet"></p>
     </div>
     <div class="top-right">
       <p id="live" class="live" role="status" aria-live="polite">Connecting…</p>
       <button type="button" id="stop" class="stop" title="Stop this dashboard. It starts again with your next Claude Code session.">Stop dashboard</button>
     </div>
   </header>
-  <div id="health" class="health" hidden></div>
 
   <main class="board">
-    <section class="features" aria-labelledby="features-h">
-      <h2 id="features-h">Features</h2>
-      <p class="legend" aria-hidden="true">
-        <span class="key" data-state="done">passed</span>
-        <span class="key" data-state="active">in progress</span>
-        <span class="key" data-state="owner">waiting for you</span>
-        <span class="key" data-state="failed">failed</span>
-        <span class="key" data-state="todo">not started</span>
-      </p>
-      <div id="gate-change"></div>
-      <div id="features"></div>
+    <section aria-labelledby="running-h">
+      <h2 id="running-h">Running now</h2>
+      <div id="running"></div>
     </section>
 
-    <section class="agents" aria-labelledby="agents-h">
-      <h2 id="agents-h">Agents now</h2>
-      <div id="sessions"></div>
+    <section aria-labelledby="done-h">
+      <h2 id="done-h">Finished today</h2>
+      <div id="done"></div>
     </section>
 
-    <section class="usage" aria-labelledby="usage-h">
-      <div class="log-head">
-        <h2 id="usage-h">Token use</h2>
-        <div class="filters" role="group" aria-label="Period">
-          <button type="button" data-days="1" aria-pressed="false">Today</button>
-          <button type="button" data-days="7" aria-pressed="true">7 days</button>
-          <button type="button" data-days="30" aria-pressed="false">30 days</button>
-        </div>
-      </div>
-      <div id="usage"><p class="empty">Counting…</p></div>
-    </section>
-
-    <section class="log" aria-labelledby="log-h">
-      <div class="log-head">
-        <h2 id="log-h">Gate log</h2>
-        <div class="filters" role="group" aria-label="Show">
-          <button type="button" data-filter="all" aria-pressed="true">Everything</button>
-          <button type="button" data-filter="block" aria-pressed="false">Blocked only</button>
-          <button type="button" data-filter="owner" aria-pressed="false">Approvals, reviews and merges</button>
-        </div>
-      </div>
-      <div id="events"></div>
-    </section>
+    <p class="note quiet">Tokens are weighted: each counted at its price relative to a fresh input token
+      (cache reads 0.1×, cache writes 1.25–2×, output 5×).</p>
   </main>
-
-  <aside id="drawer" class="drawer" hidden aria-labelledby="drawer-title" tabindex="-1">
-    <div class="drawer-head">
-      <h2 id="drawer-title"></h2>
-      <button type="button" id="drawer-close" class="close">Close</button>
-    </div>
-    <div id="drawer-body" class="drawer-body"></div>
-  </aside>
   <noscript>This dashboard needs JavaScript.</noscript>
 </body>
 </html>

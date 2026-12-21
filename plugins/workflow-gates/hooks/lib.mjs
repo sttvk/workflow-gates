@@ -5,6 +5,7 @@
 // project's MAIN checkout (never from a worktree's copy, which a branch could change).
 // No config file means the plugin is off for that project.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -318,6 +319,15 @@ export const DEFAULTS = {
     // its prompt and documents are unchanged. alwaysRerun names reviewers that run every round.
     // maxLines 0 runs every reviewer every round.
     fixRounds: { maxLines: 40, alwaysRerun: ["security"] },
+    // How a feature's spec review spends tokens (review-plan.mjs spec; small-change notes skip it).
+    specReview: {
+      maxLines: 300,          // a longer spec fails at once, before any AI reviewer runs. 0: no limit
+      designAfterSpec: true,  // the design reviewers (specReviewers) run only once the spec reviewer passes
+      maxRounds: 3,           // after this many failed AI rounds the review stops until the owner types "continue <feature>". 0: no limit
+      carryOverLines: 0,      // >0: a design reviewer that passed isn't run again while the spec changed by at most this many lines since
+      designModel: null,      // e.g. "sonnet": every design reviewer runs on this model instead of its own
+      skipAdvisory: false,    // true: advice-only design reviewers (performance) don't run on specs
+    },
     plan: {
       spec: {
         model: "opus",
@@ -380,8 +390,15 @@ export function resolveConfig(raw, main) {
       reviewers: raw.review.reviewers ?? DEFAULTS.review.reviewers,
       specReviewers: raw.review.specReviewers ?? DEFAULTS.review.specReviewers,
       fixRounds: { ...DEFAULTS.review.fixRounds, ...(raw.review.fixRounds ?? {}) },
+      specReview: { ...DEFAULTS.review.specReview, ...(raw.review.specReview ?? {}) },
       plan: { ...DEFAULTS.review.plan, ...(raw.review.plan ?? {}) },
     };
+  }
+  const sr = cfg.review.specReview;
+  const count = (n) => Number.isInteger(n) && n >= 0;
+  if (!count(sr.maxLines) || !count(sr.maxRounds) || !count(sr.carryOverLines) || typeof sr.designAfterSpec !== "boolean" ||
+      typeof sr.skipAdvisory !== "boolean" || !(sr.designModel === null || (typeof sr.designModel === "string" && sr.designModel))) {
+    throw new Error("review.specReview: maxLines, maxRounds and carryOverLines must be whole numbers (0 or more), designAfterSpec and skipAdvisory true or false, designModel a model name or null");
   }
   if (!/^[\w.-]+$/.test(cfg.recordsPrefix)) throw new Error("recordsPrefix may only hold letters, digits, . _ -");
   if (!/^[A-Za-z_]\w*$/.test(cfg.reviewerEnv) || !/^[A-Za-z_]\w*$/.test(cfg.bypassEnv)) throw new Error("reviewerEnv and bypassEnv must be variable names");
@@ -419,6 +436,9 @@ export const reviewDir = (dir, cfg, tree) => path.join(recordsDir(dir, cfg, "rev
 export const approvalFile = (dir, cfg, blob) => path.join(recordsDir(dir, cfg, "approvals"), `${blob}.json`);
 /** The owner revoked this exact spec version: its passing review no longer counts as an automatic approval. */
 export const revokedFile = (dir, cfg, blob) => path.join(recordsDir(dir, cfg, "approvals"), `revoked-${blob}.json`);
+/** A feature's spec review rounds: failed AI rounds, the rounds allowed, and each design reviewer's last pass. */
+export const specRoundsFile = (dir, cfg, feature) =>
+  path.join(recordsDir(dir, cfg, "reviews"), "spec-rounds", `${createHash("sha256").update(feature).digest("hex").slice(0, 32)}.json`);
 /** Receipt of a spec, tickets or gates review for one exact content hash. */
 export const planReceipt = (dir, cfg, kind, hash) => path.join(reviewDir(dir, cfg, `${kind}-${hash}`), "receipt.json");
 
