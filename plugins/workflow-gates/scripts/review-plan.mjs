@@ -118,12 +118,19 @@ const frozen = path.join(outDir, "frozen");
 mkdirSync(path.dirname(path.join(frozen, spec)), { recursive: true });
 writeFileSync(path.join(frozen, spec), specBytes);
 if (kind === "tickets") {
-  for (const row of git(["ls-tree", "-r", hash], root).split("\n").filter(Boolean)) {
-    const [, type, oid, name] = row.match(/^\d+ (\w+) ([0-9a-f]+)\t(.+)$/) ?? [];
-    if (type !== "blob" || name.includes("..")) continue;
+  // Every entry is copied exactly, or the review stops: a ticket the reviewer can't see must not pass.
+  const rows = spawnSync("git", ["ls-tree", "-r", "-z", hash], { cwd: root, encoding: "utf8", maxBuffer: 64 << 20 });
+  if (rows.status !== 0) die(`Couldn't list the committed tickets: ${rows.stderr}`);
+  for (const row of rows.stdout.split("\0").filter(Boolean)) {
+    const [, type, oid, name] = row.match(/^\d+ (\w+) ([0-9a-f]+)\t(.+)$/s) ?? [];
+    if (type !== "blob" || name.split("/").some((part) => part === ".." || part === "." || part === "")) {
+      die(`${tickets}/ holds an entry the review can't copy (${JSON.stringify(row)}). Tickets are plain files only.`);
+    }
+    const blob = spawnSync("git", ["cat-file", "blob", oid], { cwd: root, maxBuffer: 64 << 20 });
+    if (blob.status !== 0 || blob.error) die(`Couldn't read ${tickets}/${name} as committed: ${blob.error?.message ?? blob.stderr}`);
     const to = path.join(frozen, tickets, name);
     mkdirSync(path.dirname(to), { recursive: true });
-    writeFileSync(to, spawnSync("git", ["cat-file", "blob", oid], { cwd: root }).stdout);
+    writeFileSync(to, blob.stdout);
   }
 }
 const values = { spec: path.join(frozen, spec), tickets: path.join(frozen, tickets), docs: cfg.projectDocs.join(", ") || "none listed" };
@@ -148,7 +155,7 @@ const docsKey = [specPathsDocs()].flat().map((d) => `${d}=${blobOfFile(root, d) 
 const design = featureSpec ? cfg.review.specReviewers.filter((d) => !(sr.skipAdvisory && d.advisory)).map((d) => {
   const model = sr.designModel ?? d.model;
   const prompt = [
-    d.skill ? `Use the ${d.skill} skill to review the design in the spec at ${spec}.` : null,
+    d.skill ? `Use the ${d.skill} skill to review the design in the spec at ${values.spec}.` : null,
     fill(d.instructions, values),
     FROZEN_NOTE,
     `Focus on ${fill(d.focus, values)}.`,
@@ -269,7 +276,8 @@ function specLinesSince(blob) {
   if (!existsSync(old)) return null;
   // Compare as text always (no binary guess, no diff drivers); counts that aren't numbers mean unknown,
   // so the reviewer runs again rather than its pass carrying over.
-  const res = spawnSync("git", ["diff", "--no-index", "--numstat", "--text", "--no-ext-diff", "--no-textconv", old, path.join(root, spec)], { encoding: "utf8" });
+  // Against the frozen copy the reviewers read, not the worktree file (which may change meanwhile).
+  const res = spawnSync("git", ["diff", "--no-index", "--numstat", "--text", "--no-ext-diff", "--no-textconv", old, path.join(frozen, spec)], { encoding: "utf8" });
   if (res.status !== 0 && res.status !== 1) return null;
   let n = 0;
   for (const row of res.stdout.split("\n").filter(Boolean)) {

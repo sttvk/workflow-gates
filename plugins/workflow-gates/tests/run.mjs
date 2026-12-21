@@ -443,6 +443,16 @@ if (win) {
   git(FA, "commit", "-qm", "ticket 2");
   git(FA, "rebase", "-q", "main");
   check(run(R, "review-plan", "tickets", FA).status === 0, "tickets review passes again");
+  {
+    // A tickets entry the review can't copy as a plain file (here a submodule link) stops the review.
+    git(FA, "update-index", "--add", "--cacheinfo", `160000,${git(FA, "rev-parse", "HEAD")},specs/feat/api/tickets/03-sub.md`);
+    git(FA, "commit", "-qm", "odd entry");
+    mkdirSync(p(FA, "specs", "feat", "api", "tickets", "03-sub.md"), { recursive: true }); // an unchecked-out submodule: git status is clean
+    const odd = run(R, "review-plan", "tickets", FA);
+    check(odd.status === 1 && /an entry the review can't copy/.test(odd.stderr), "a tickets entry that can't be copied stops the review", odd.stderr + odd.stdout.slice(-200));
+    git(FA, "reset", "-q", "--hard", "HEAD~1");
+    rmSync(p(FA, "specs", "feat", "api", "tickets", "03-sub.md"), { recursive: true, force: true });
+  }
   git(R, "worktree", "add", "-q", "-b", "feat/api--02", TB, "feat/api");
   write(p(TB, "tests", "b.test.ts"), "ok");
   write(p(TB, ".claude", "workflow.json"), "{}");
@@ -1177,6 +1187,17 @@ if (win) {
   const rec8 = lib.readJson(lib.planReceipt(R, lib.loadConfig(R), "spec", blob8));
   check(r.status === 0 && readFileSync(f8.spec, "utf8").includes("swapped") && rec8?.passed && rec8.specBlob === blob8,
     "reviewers read a frozen copy: an edit during the review doesn't change what they read", r.stderr + r.stdout.slice(-300));
+
+  // Carry-over counts the change against the frozen copy, not the worktree (edited here mid-review).
+  const f9 = feature(SPEC + "D2BAD\n");
+  useCfg({ carryOverLines: 2 });
+  review(f9);
+  put(f9, SPEC + "fixed\n");
+  setCfg({ review: { plan: { spec: { model: "opus", instructions: `APPENDTO=${f9.spec} SPECFILE={spec} IF=LEADBAD` } },
+    specReviewers: [designer("d1"), designer("d2", { instructions: "SPECFILE={spec} IF=D2BAD" }), designer("perf", { advisory: true })], specReview: { carryOverLines: 2 } } });
+  r = review(f9);
+  check(r.status === 0 && /✓ d1: passed on spec [0-9a-f]{8}; not run again: the spec changed by 2 line/.test(r.stdout),
+    "carry-over measures the frozen copy, not a worktree edited during the review", r.stdout.slice(-400));
 
   // 6. designModel and skipAdvisory.
   useCfg({ designModel: "haiku", skipAdvisory: true });
