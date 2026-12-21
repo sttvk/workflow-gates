@@ -33,7 +33,10 @@ const feature = featureOf(branch, cfg);
 const { spec, tickets } = specPaths(feature, cfg);
 const small = isSmallChange(branch, cfg);
 if (small && kind === "tickets") die(`${branch} is a small change: it has no tickets. Review its note with: ${scriptCmd("review-plan")} spec <worktree>`);
-const specBlob = blobOfFile(root, spec) ?? die(`${spec} does not exist. The planner writes it first.`);
+// The spec is read once. Its hash is taken from these exact bytes, and the copy kept for carry-over
+// is these bytes, so they can't differ from what the receipt names.
+const specBytes = existsSync(path.join(root, spec)) ? readFileSync(path.join(root, spec)) : die(`${spec} does not exist. The planner writes it first.`);
+const specBlob = hashBytes(specBytes);
 const autoApproved = () => small && cfg.smallChanges.autoApprove;
 
 // ---------- what exactly is reviewed ----------
@@ -61,8 +64,8 @@ const old = readJson(receiptFile);
 if (old?.passed) {
   // Mark it as the newest review again, so "approve" picks this version.
   writeFileSync(receiptFile, JSON.stringify({ ...old, at: new Date().toISOString() }, null, 2));
-  // A version that passed before (e.g. the spec went back to it): the failed rounds are over.
-  if (featureSpec && rounds.failed) writeFileSync(roundsFile, JSON.stringify({ ...rounds, failed: 0, base: 0 }, null, 2));
+  // The failed-round count stays as it is: only a new passing round or the owner's "continue" clears
+  // it. Otherwise going back to an old version would hand out more rounds without the owner.
   console.log(`✓ Already reviewed and passed: ${receiptFile}`);
   if (kind === "spec") console.log(autoApproved() ? "\nSmall changes are approved by this review here: the implementer can start." : `\nAsk the owner to type: approve ${feature}`);
   process.exit(0);
@@ -84,7 +87,7 @@ if (kind === "spec") {
   if (bad.length) problems.push(`ticket files must be named NN-slug.md: ${bad.join(", ")}`);
 }
 if (featureSpec && sr.maxLines) {
-  const lines = readFileSync(path.join(root, spec), "utf8").replace(/\n$/, "").split("\n").length;
+  const lines = specBytes.toString("utf8").replace(/\n$/, "").split("\n").length;
   if (lines > sr.maxLines) {
     problems.push(`${spec} is ${lines} lines; the limit is ${sr.maxLines} (review.specReview.maxLines). Make it shorter: keep the ` +
       "requirements, worked examples and decisions, and cut background the project docs already cover. If it is still too long, " +
@@ -139,7 +142,7 @@ const design = featureSpec ? cfg.review.specReviewers.filter((d) => !(sr.skipAdv
   return { name: d.name, model, advisory: !!d.advisory, label: `${d.name} (spec of ${feature})`, prompt, promptKey };
 }) : [];
 
-if (featureSpec) writeFileSync(path.join(outDir, "spec.md"), readFileSync(path.join(root, spec))); // for later rounds' carry-over
+if (featureSpec) writeFileSync(path.join(outDir, "spec.md"), specBytes); // for later rounds' carry-over
 
 async function run(x) {
   if (!x.model) return { ...x, ok: false, verdict: null, output: "", detail: `no model set for "${x.name}" in .claude/workflow.json` };
@@ -172,6 +175,16 @@ if (featureSpec && sr.designAfterSpec) {
   runs = [first, ...(designWaiting ? [] : await Promise.all(design.map((x) => carried(x) ?? run(x))))];
 } else {
   runs = await Promise.all([run(lead), ...design.map((x) => carried(x) ?? run(x))]);
+}
+
+// The reviewers read the files in the worktree. If they changed during the review, what was read
+// isn't what the receipt would name: record nothing.
+const nowHash = kind === "spec" ? blobOfFile(root, spec)
+  : git(["status", "--porcelain", "--", tickets], root) ? null : git(["rev-parse", "-q", "--verify", `HEAD:${tickets}`], root);
+if (nowHash !== hash) {
+  logEvent(root, cfg, { kind: "review", script: `review-plan ${small ? "note" : kind}`, target: feature, branch, hash, decision: "fail", reason: "changed during the review" });
+  die(`${kind === "spec" ? spec : `${tickets}/`} changed while it was being reviewed, so nothing was recorded. ` +
+    "Don't edit it during a review; run the review again once it is final.");
 }
 
 // Totals: a missing verdict counts as one blocking problem; advisory findings don't count.
@@ -228,7 +241,7 @@ function writeReceipt(fields) {
 
 /** The spec's Owner Decisions section, shown to the owner when they approve. */
 function ownerDecisionsSection() {
-  const text = readFileSync(path.join(root, spec), "utf8");
+  const text = specBytes.toString("utf8");
   const m = text.match(/^#{1,3}\s+Owner Decisions\s*$([\s\S]*?)(?=^#{1,3}\s|(?![\s\S]))/im);
   return m?.[1].trim() ?? "";
 }
@@ -242,12 +255,23 @@ function specPathsDocs() {
 function specLinesSince(blob) {
   const old = path.join(reviewDir(root, cfg, `spec-${blob}`), "spec.md");
   if (!existsSync(old)) return null;
-  const res = spawnSync("git", ["diff", "--no-index", "--numstat", old, path.join(root, spec)], { encoding: "utf8" });
+  // Compare as text always (no binary guess, no diff drivers); counts that aren't numbers mean unknown,
+  // so the reviewer runs again rather than its pass carrying over.
+  const res = spawnSync("git", ["diff", "--no-index", "--numstat", "--text", "--no-ext-diff", "--no-textconv", old, path.join(root, spec)], { encoding: "utf8" });
   if (res.status !== 0 && res.status !== 1) return null;
-  return res.stdout.split("\n").filter(Boolean).reduce((n, row) => {
-    const [add, del] = row.split("\t");
-    return n + (Number(add) || 0) + (Number(del) || 0);
-  }, 0);
+  let n = 0;
+  for (const row of res.stdout.split("\n").filter(Boolean)) {
+    const m = row.match(/^(\d+)\t(\d+)\t/);
+    if (!m) return null;
+    n += Number(m[1]) + Number(m[2]);
+  }
+  return n;
+}
+
+/** Git's hash of these bytes, as `git hash-object` gives for the file. */
+function hashBytes(bytes) {
+  const res = spawnSync("git", ["hash-object", "--stdin"], { cwd: root, input: bytes, encoding: "utf8" });
+  return res.status === 0 ? res.stdout.trim() : die(`git hash-object failed: ${res.stderr}`);
 }
 
 /** Count this AI round, and keep each design reviewer's pass for carry-over. */

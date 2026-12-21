@@ -382,6 +382,8 @@ if (win) {
     // "SPECFILE=<path> IF=<word>": block when that file holds the word (spec review rounds).
     '  const sf = s.match(/SPECFILE=(\\S+) IF=(\\w+)/);',
     '  const specBad = !!sf && fs.existsSync(sf[1]) && fs.readFileSync(sf[1], "utf8").includes(sf[2]);',
+    // "APPENDTO=<path>": edit that file mid-review (a spec swapped while reviewers read it).
+    '  const ap = s.match(/APPENDTO=(\\S+)/); if (ap) fs.appendFileSync(ap[1], "swapped\\n");',
     '  if (s.includes("weakens=")) console.log("Summary.\\nVERDICT: weakens=" + (s.includes("WEAKEN-ME") ? 1 : 0));',
     '  else console.log("## What the customer gets\\nok\\nVERDICT: blocking=" + (s.includes("BLOCK-ME") || bad || specBad ? 1 : 0) + " owner_decisions=0");',
     "});",
@@ -1129,6 +1131,34 @@ if (win) {
   review(f5b);
   put(f5b, SPEC + "fixed\n");
   check(review(f5b).ran.length === 4, "carryOverLines 0 (the default): every reviewer runs again");
+
+  // Security: a binary-looking change never lets a pass carry over (git would report "-" counts).
+  useCfg({ carryOverLines: 5 });
+  const f5c = feature(SPEC + "D2BAD\n");
+  review(f5c);
+  put(f5c, SPEC + "fixed\0\n");
+  check(review(f5c).ran.length === 4, "a spec that looks binary to git runs every reviewer again");
+
+  // Security: going back to a version that passed doesn't clear the failed rounds.
+  useCfg({ maxRounds: 2 });
+  const f7 = feature(SPEC);
+  check(review(f7).status === 0, "round 1 passes");
+  put(f7, SPEC + "LEADBAD 1\n"); review(f7);
+  put(f7, SPEC + "LEADBAD 2\n"); review(f7);
+  put(f7, SPEC);
+  r = review(f7);
+  check(r.status === 0 && r.ran.length === 0 && /Already reviewed and passed/.test(r.stdout), "the version that passed still shows as passed", r.stdout.slice(-200));
+  put(f7, SPEC + "LEADBAD 3\n");
+  r = review(f7);
+  check(r.status === 1 && r.ran.length === 0 && /so it has stopped/.test(r.stderr), "but the review stays stopped until the owner's continue", r.stderr + r.stdout.slice(-200));
+
+  // Security: a spec that changes while the reviewers read it gets no receipt.
+  useCfg({}, [designer("d1", { instructions: "APPENDTO={spec}" })]);
+  const f8 = feature(SPEC);
+  const blob8 = git(f8.dir, "hash-object", f8.spec);
+  r = review(f8);
+  check(r.status === 1 && /changed while it was being reviewed, so nothing was recorded/.test(r.stderr) &&
+    !existsSync(lib.planReceipt(R, lib.loadConfig(R), "spec", blob8)), "a spec edited during the review records nothing", r.stderr + r.stdout.slice(-200));
 
   // 6. designModel and skipAdvisory.
   useCfg({ designModel: "haiku", skipAdvisory: true });
