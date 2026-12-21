@@ -232,7 +232,7 @@ const TICKETS = git(F, "rev-parse", "HEAD:specs/feat/engine/tickets");
 const T = p(W, "feat-engine--01");
 git(R, "worktree", "add", "-q", "-b", "feat/engine--01", T, "feat/engine");
 expect("blocked", "ticket branch before the tickets review", edit(p(T, "src", "a.ts"), T));
-fakeReceipt(`tickets-${TICKETS}`, { kind: "tickets", passed: true });
+fakeReceipt(`tickets-${TICKETS}`, { kind: "tickets", passed: true, specBlob: BLOB });
 expect("blocked", "test-first: code before any test", edit(p(T, "src", "a.ts"), T));
 expect("allowed", "test-first: config needs no test first (tests still must pass to merge)", edit(p(T, "package.json"), T));
 expect("allowed", "test file on the ticket branch", edit(p(T, "tests", "a.test.ts"), T));
@@ -404,6 +404,21 @@ if (win) {
   git(FA, "commit", "-qm", "plan");
   r = run(R, "review-plan", "tickets", FA);
   check(r.status === 0, "tickets review passes", r.stderr + r.stdout.slice(-300));
+  {
+    // The tickets receipt names the spec version it was checked against; code gates need the approved one.
+    const cfgT = lib.loadConfig(R);
+    const calls = () => readFileSync(p(TMP, "claude-calls.jsonl"), "utf8").split("\n").filter(Boolean);
+    const tFile = lib.planReceipt(R, cfgT, "tickets", git(FA, "rev-parse", "HEAD:specs/feat/api/tickets"));
+    const tRec = lib.readJson(tFile);
+    check(tRec?.specBlob === git(FA, "hash-object", p(FA, "specs", "feat", "api.md")), "the tickets receipt names the spec it was checked against");
+    const callT = calls().length;
+    check(run(R, "review-plan", "tickets", FA).status === 0 && calls().length === callT, "the same tickets and spec: the passed review is reused");
+    writeFileSync(tFile, JSON.stringify({ ...tRec, specBlob: "0".repeat(40) }));
+    const stale = lib.planChecks(FA, "feat/api--01", cfgT, { committed: false, code: true }).find((c) => c.name === "tickets review");
+    check(stale && !stale.ok && /older version/.test(stale.detail), "tickets reviewed against another spec version don't count", JSON.stringify(stale));
+    check(run(R, "review-plan", "tickets", FA).status === 0 && calls().length > callT && lib.readJson(tFile)?.specBlob === tRec.specBlob,
+      "so the tickets review runs again for the approved spec");
+  }
   const TA = p(W, "feat-api--01");
   git(R, "worktree", "add", "-q", "-b", "feat/api--01", TA, "feat/api");
   expect("allowed", "ticket worktree: test", edit(p(TA, "tests", "api.test.ts"), TA));
@@ -1152,13 +1167,16 @@ if (win) {
   r = review(f7);
   check(r.status === 1 && r.ran.length === 0 && /so it has stopped/.test(r.stderr), "but the review stays stopped until the owner's continue", r.stderr + r.stdout.slice(-200));
 
-  // Security: a spec that changes while the reviewers read it gets no receipt.
-  useCfg({}, [designer("d1", { instructions: "APPENDTO={spec}" })]);
+  // Security: reviewers read a frozen copy, so editing the spec mid-review can't change what they read.
+  // The spec reviewer edits the worktree spec; the design reviewer would block if it read that edit.
   const f8 = feature(SPEC);
   const blob8 = git(f8.dir, "hash-object", f8.spec);
+  setCfg({ review: { plan: { spec: { model: "opus", instructions: `APPENDTO=${f8.spec} SPECFILE={spec} IF=LEADBAD` } },
+    specReviewers: [designer("d1", { instructions: "SPECFILE={spec} IF=swapped" })], specReview: {} } });
   r = review(f8);
-  check(r.status === 1 && /changed while it was being reviewed, so nothing was recorded/.test(r.stderr) &&
-    !existsSync(lib.planReceipt(R, lib.loadConfig(R), "spec", blob8)), "a spec edited during the review records nothing", r.stderr + r.stdout.slice(-200));
+  const rec8 = lib.readJson(lib.planReceipt(R, lib.loadConfig(R), "spec", blob8));
+  check(r.status === 0 && readFileSync(f8.spec, "utf8").includes("swapped") && rec8?.passed && rec8.specBlob === blob8,
+    "reviewers read a frozen copy: an edit during the review doesn't change what they read", r.stderr + r.stdout.slice(-300));
 
   // 6. designModel and skipAdvisory.
   useCfg({ designModel: "haiku", skipAdvisory: true });

@@ -617,9 +617,14 @@ export function planChecks(root, branch, cfg, { committed, code }) {
 
   const tree = git(["rev-parse", "-q", "--verify", `HEAD:${tickets}`], root);
   const review = tree && readJson(planReceipt(root, cfg, "tickets", tree));
-  add("tickets review", !!review?.passed, review?.passed
+  // The tickets were reviewed against one spec version; it must be the approved one.
+  const ticketsOk = !!review?.passed && review.specBlob === blob;
+  add("tickets review", ticketsOk, ticketsOk
     ? "the tickets passed review"
-    : `the tickets in ${tickets}/ have not passed review. Commit them on ${feature} and run ` +
+    : review?.passed
+      ? `the tickets in ${tickets}/ were reviewed against an older version of ${spec}. Run ` +
+        `\`${scriptCmd("review-plan")} tickets <feature-worktree>\` again, then branch the ticket from that commit.`
+      : `the tickets in ${tickets}/ have not passed review. Commit them on ${feature} and run ` +
       `\`${scriptCmd("review-plan")} tickets <feature-worktree>\`, then branch the ticket from that commit.`);
   return out;
 }

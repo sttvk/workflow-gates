@@ -61,7 +61,8 @@ const rounds = featureSpec ? (readJson(roundsFile) ?? { feature, failed: 0, base
 const outDir = reviewDir(root, cfg, `${kind}-${hash}`);
 const receiptFile = planReceipt(root, cfg, kind, hash);
 const old = readJson(receiptFile);
-if (old?.passed) {
+// A tickets review counts only for the spec version it was checked against.
+if (old?.passed && (kind !== "tickets" || old.specBlob === specBlob)) {
   // Mark it as the newest review again, so "approve" picks this version.
   writeFileSync(receiptFile, JSON.stringify({ ...old, at: new Date().toISOString() }, null, 2));
   // The failed-round count stays as it is: only a new passing round or the owner's "continue" clears
@@ -110,13 +111,32 @@ if (problems.length) {
 // The review passes only when every non-advisory reviewer has 0 [blocking] and nobody has an open
 // [owner-decision].
 
-const values = { spec, tickets, docs: cfg.projectDocs.join(", ") || "none listed" };
+// The reviewers read frozen copies, kept with this review's records where agents can't write: the
+// spec's bytes hashed above, and the tickets exactly as committed in the reviewed tree. Edits to the
+// worktree during the review can't change what they read.
+const frozen = path.join(outDir, "frozen");
+mkdirSync(path.dirname(path.join(frozen, spec)), { recursive: true });
+writeFileSync(path.join(frozen, spec), specBytes);
+if (kind === "tickets") {
+  for (const row of git(["ls-tree", "-r", hash], root).split("\n").filter(Boolean)) {
+    const [, type, oid, name] = row.match(/^\d+ (\w+) ([0-9a-f]+)\t(.+)$/) ?? [];
+    if (type !== "blob" || name.includes("..")) continue;
+    const to = path.join(frozen, tickets, name);
+    mkdirSync(path.dirname(to), { recursive: true });
+    writeFileSync(to, spawnSync("git", ["cat-file", "blob", oid], { cwd: root }).stdout);
+  }
+}
+const values = { spec: path.join(frozen, spec), tickets: path.join(frozen, tickets), docs: cfg.projectDocs.join(", ") || "none listed" };
+const FROZEN_NOTE = `The files under review were copied for this review: ${values.spec} is the project's ${spec}` +
+  `${kind === "tickets" ? `, and ${values.tickets}/ is its ${tickets}/` : ""}. Read those copies, not the files in the worktree, ` +
+  "and name them by their project paths in your findings.";
 const VERDICT = "The last line of your answer must be exactly: VERDICT: blocking=<BLOCKING> owner_decisions=<number of [owner-decision] items>";
 const r = cfg.review.plan[small ? "note" : kind];
 const lead = {
   name: kind, model: r.model, advisory: false, label: `${small ? "note" : kind} of ${feature}`,
   prompt: [
     fill(r.instructions, values),
+    FROZEN_NOTE,
     "You are an independent reviewer. You did not write this, and you must not edit any files.",
     "Tag every problem [blocking] or [advisory]. Blocking means an implementer would build the wrong thing or have to guess.",
     "List every blocking problem you find in this one review, so they can all be fixed in one round.",
@@ -130,6 +150,7 @@ const design = featureSpec ? cfg.review.specReviewers.filter((d) => !(sr.skipAdv
   const prompt = [
     d.skill ? `Use the ${d.skill} skill to review the design in the spec at ${spec}.` : null,
     fill(d.instructions, values),
+    FROZEN_NOTE,
     `Focus on ${fill(d.focus, values)}.`,
     "You review a spec before any code is written. You did not write it, and you must not edit any files. " +
       "Judge the design it describes: problems caught now are cheap to fix in the spec. Decisions already in its Owner Decisions section are settled.",
@@ -138,7 +159,8 @@ const design = featureSpec ? cfg.review.specReviewers.filter((d) => !(sr.skipAdv
     cfg.ownerDecisions,
     VERDICT.replace("<BLOCKING>", `<${d.blocking}>`),
   ].filter(Boolean).join("\n\n");
-  const promptKey = createHash("sha256").update(JSON.stringify({ model, prompt, docsKey })).digest("hex");
+  // The frozen copies' folder differs every round; the key leaves it out so passes can carry over.
+  const promptKey = createHash("sha256").update(JSON.stringify({ model, prompt: prompt.replaceAll(frozen, "<frozen>"), docsKey })).digest("hex");
   return { name: d.name, model, advisory: !!d.advisory, label: `${d.name} (spec of ${feature})`, prompt, promptKey };
 }) : [];
 
@@ -175,16 +197,6 @@ if (featureSpec && sr.designAfterSpec) {
   runs = [first, ...(designWaiting ? [] : await Promise.all(design.map((x) => carried(x) ?? run(x))))];
 } else {
   runs = await Promise.all([run(lead), ...design.map((x) => carried(x) ?? run(x))]);
-}
-
-// The reviewers read the files in the worktree. If they changed during the review, what was read
-// isn't what the receipt would name: record nothing.
-const nowHash = kind === "spec" ? blobOfFile(root, spec)
-  : git(["status", "--porcelain", "--", tickets], root) ? null : git(["rev-parse", "-q", "--verify", `HEAD:${tickets}`], root);
-if (nowHash !== hash) {
-  logEvent(root, cfg, { kind: "review", script: `review-plan ${small ? "note" : kind}`, target: feature, branch, hash, decision: "fail", reason: "changed during the review" });
-  die(`${kind === "spec" ? spec : `${tickets}/`} changed while it was being reviewed, so nothing was recorded. ` +
-    "Don't edit it during a review; run the review again once it is final.");
 }
 
 // Totals: a missing verdict counts as one blocking problem; advisory findings don't count.
@@ -229,7 +241,7 @@ process.exit(passed ? 0 : 1);
 function writeReceipt(fields) {
   const ownerDecisions = kind === "spec" ? ownerDecisionsSection() : undefined;
   writeFileSync(receiptFile, JSON.stringify({
-    kind, feature, blob: kind === "spec" ? specBlob : undefined, hash, branch,
+    kind, feature, blob: kind === "spec" ? specBlob : undefined, specBlob, hash, branch,
     at: new Date().toISOString(), ownerDecisions, ...fields,
   }, null, 2));
   logEvent(root, cfg, {

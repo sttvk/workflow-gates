@@ -262,6 +262,11 @@ Reviewers aren't subagents. The review scripts start each one as its own headles
 `claude -p` session on a fixed model, so no agent can steer a verdict. Each must end with a
 `VERDICT:` line; a missing or crashed verdict fails.
 
+Spec and tickets reviewers read frozen copies kept with the review's records in `.git`: the spec
+exactly as hashed, and the tickets exactly as committed. Editing the worktree during a review
+can't change what they read or what the receipt names. A tickets review counts only for the spec
+version it was checked against; after the spec changes and is approved again, review the tickets again.
+
 | Code reviewer | Model | Blocks the merge on |
 |---|---|---|
 | correctness | Sonnet | `[critical]`: fails the ticket's purpose, real harm, data loss |
