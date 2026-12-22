@@ -63,7 +63,8 @@ const prompt = [
 ].join("\n\n");
 
 console.log(`Reviewing ${files.length} gate file(s) (${hash.slice(0, 19)}) [${r.model}]\n`);
-const { output, verdict, sessionId } = await runReview({ name: "gates", model: r.model, prompt, cwd: root, outDir, keys: ["weakens"], cfg, label: pluginAt >= 0 ? "gates (plugin version)" : "gates" });
+const { output, verdict, sessionId } = await runReview({ name: "gates", model: r.model, prompt, cwd: root, outDir, keys: ["weakens"], cfg, label: pluginAt >= 0 ? "gates (plugin version)" : "gates",
+  meta: { target: "the gate change", script: "review-gates" } });
 if (!verdict) die(`The reviewer gave no VERDICT line, so it can't be trusted. Report: ${path.join(outDir, "gates-review.md")}`);
 
 writeFileSync(planReceipt(root, cfg, "gates", hash), JSON.stringify({

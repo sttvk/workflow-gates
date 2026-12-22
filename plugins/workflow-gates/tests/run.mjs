@@ -379,9 +379,12 @@ if (win) {
     '  if (process.env.WORKFLOW_REVIEWER !== "1" || !process.argv.includes("--model")) { console.log("not a reviewer run"); process.exit(3); }',
     '  const fs = require("fs");',
     '  const bad = s.includes("BLOCK-IF-BAD") && fs.existsSync("src") && fs.readdirSync("src").some((f) => fs.readFileSync("src/" + f, "utf8").includes("BAD"));',
-    // "SPECFILE=<path> IF=<word>": block when that file holds the word (spec review rounds).
+    // "SPECFILE=<path> IF=<word>": block when the text of <path> given in the prompt holds the word.
     '  const sf = s.match(/SPECFILE=(\\S+) IF=(\\w+)/);',
-    '  const specBad = !!sf && fs.existsSync(sf[1]) && fs.readFileSync(sf[1], "utf8").includes(sf[2]);',
+    '  const fence = sf && s.split("----- BEGIN " + sf[1] + " -----")[1]?.split("----- END " + sf[1] + " -----")[0];',
+    '  if (sf && fence === undefined) { console.log("the prompt does not hold the text of " + sf[1]); return; }',
+    '  const specBad = !!fence && fence.includes(sf[2]);',
+    `  fs.appendFileSync(${JSON.stringify(p(TMP, "claude-prompts.jsonl"))}, JSON.stringify({ reviewer: process.env.WORKFLOW_REVIEWER_NAME, prompt: s }) + "\\n");`,
     // "APPENDTO=<path>": edit that file mid-review (a spec swapped while reviewers read it).
     '  const ap = s.match(/APPENDTO=(\\S+)/); if (ap) fs.appendFileSync(ap[1], "swapped\\n");',
     '  if (s.includes("weakens=")) console.log("Summary.\\nVERDICT: weakens=" + (s.includes("WEAKEN-ME") ? 1 : 0));',
@@ -444,14 +447,28 @@ if (win) {
   git(FA, "rebase", "-q", "main");
   check(run(R, "review-plan", "tickets", FA).status === 0, "tickets review passes again");
   {
-    // A tickets entry the review can't copy as a plain file (here a submodule link) stops the review.
-    git(FA, "update-index", "--add", "--cacheinfo", `160000,${git(FA, "rev-parse", "HEAD")},specs/feat/api/tickets/03-sub.md`);
-    git(FA, "commit", "-qm", "odd entry");
-    mkdirSync(p(FA, "specs", "feat", "api", "tickets", "03-sub.md"), { recursive: true }); // an unchecked-out submodule: git status is clean
-    const odd = run(R, "review-plan", "tickets", FA);
-    check(odd.status === 1 && /an entry the review can't copy/.test(odd.stderr), "a tickets entry that can't be copied stops the review", odd.stderr + odd.stdout.slice(-200));
-    git(FA, "reset", "-q", "--hard", "HEAD~1");
-    rmSync(p(FA, "specs", "feat", "api", "tickets", "03-sub.md"), { recursive: true, force: true });
+    // The tickets reviewer gets every committed ticket's text, and the approved spec's, in its prompt.
+    const prompts = readFileSync(p(TMP, "claude-prompts.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const tp = prompts.filter((x) => x.reviewer === "tickets").at(-1)?.prompt ?? "";
+    check(/----- BEGIN specs\/feat\/api\/tickets\/01-route\.md -----\n# 01\n/.test(tp) && tp.includes("----- BEGIN specs/feat/api/tickets/02-more.md -----") &&
+      tp.includes("----- BEGIN specs/feat/api.md -----"), "the tickets reviewer is given each ticket and the spec word for word", tp.slice(0, 300));
+    // Only plain NN-slug.md files directly in the tickets folder: anything else fails before any reviewer.
+    const oddEntry = (mode, name, what) => {
+      const oid = mode === "160000" ? git(FA, "rev-parse", "HEAD")
+        : spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: FA, env: ENV, input: "# 03\nBlocked by: none\n", encoding: "utf8" }).stdout.trim();
+      git(FA, "update-index", "--add", "--cacheinfo", `${mode},${oid},specs/feat/api/tickets/${name}`);
+      git(FA, "update-index", "--skip-worktree", `specs/feat/api/tickets/${name}`); // keeps git status clean
+      git(FA, "commit", "-qm", what);
+      const before = readFileSync(p(TMP, "claude-calls.jsonl"), "utf8").length;
+      const res = run(R, "review-plan", "tickets", FA);
+      check(res.status === 1 && /may hold only plain files named NN-slug\.md/.test(res.stdout) && readFileSync(p(TMP, "claude-calls.jsonl"), "utf8").length === before,
+        `a ${what} in the tickets fails before any reviewer`, res.stderr + res.stdout.slice(-200));
+      git(FA, "update-index", "--no-skip-worktree", `specs/feat/api/tickets/${name}`);
+      git(FA, "reset", "-q", "--hard", "HEAD~1");
+    };
+    oddEntry("160000", "03-sub.md", "submodule");
+    oddEntry("120000", "03-link.md", "symlink");
+    oddEntry("100644", "nested/03-x.md", "subfolder");
   }
   git(R, "worktree", "add", "-q", "-b", "feat/api--02", TB, "feat/api");
   write(p(TB, "tests", "b.test.ts"), "ok");
@@ -834,6 +851,14 @@ if (win) {
   const bySid = Object.fromEntries(ss.map((x) => [x.session, x]));
   check(bySid[archSid]?.reviewer?.name === "architecture" && bySid[archSid].reviewer.decision === "pass", "dashboard: a reviewer session is named from the event log");
   check(bySid.running?.reviewer?.name === "reviewer" && bySid.worker?.reviewer === null, "dashboard: a running reviewer is recognised by its prompt; a working session isn't a reviewer");
+  // Reviewers are logged as they start, so a running one is named before it finishes.
+  check(evs.some((e) => e.kind === "review-start" && e.reviewer === "security" && e.session && e.target === "feat/api--01") &&
+    evs.some((e) => e.kind === "review-start" && e.reviewer === "spec" && e.stage === "spec" && e.target === "feat/api"), "each reviewer is logged as it starts");
+  lib.logEvent(R, lib.loadConfig(R), { kind: "review-start", reviewer: "security", model: "opus", session: "startsid", target: "feat/api--01", branch: "feat/api--01", script: "reviewer" });
+  write(p(dash.transcriptFolder(PJ, TA1), "startsid.jsonl"), rline({ type: "user", message: { content: "Look for security vulnerabilities. You are an independent reviewer." } }));
+  const ag = Object.fromEntries(dash.listAgents(R, { projectsDir: PJ, days: 3650, cfg: lib.loadConfig(R) }).sessions.map((x) => [x.id, x]));
+  check(ag.startsid?.name === "security reviewer" && ag.startsid.brief === "Reviewing the code of feat/api--01", "dashboard: a running reviewer shows its name and job", JSON.stringify(ag.startsid));
+  check(ag.running?.name === "AI reviewer", "dashboard: a reviewer with no name yet shows as \"AI reviewer\"", ag.running?.name);
   const stM = dash.buildState(R, lib.loadConfig(R));
   check(stM.features.find((f) => f.feature === "feat/api")?.tickets.find((t) => t.nn === "01")?.review?.reviewers?.length === 5, "dashboard: each ticket review lists its reviewers");
 
@@ -1198,6 +1223,22 @@ if (win) {
   r = review(f9);
   check(r.status === 0 && /✓ d1: passed on spec [0-9a-f]{8}; not run again: the spec changed by 2 line/.test(r.stdout),
     "carry-over measures the frozen copy, not a worktree edited during the review", r.stdout.slice(-400));
+
+  // One review of a feature at a time: a live lock refuses; a lock left by a dead process is taken over.
+  useCfg({});
+  const fL = feature(SPEC);
+  const lockFile = lib.specRoundsFile(R, lib.loadConfig(R), fL.name).replace(/\.json$/, ".lock");
+  mkdirSync(path.dirname(lockFile), { recursive: true });
+  writeFileSync(lockFile, String(process.pid));
+  r = review(fL);
+  check(r.status === 1 && r.ran.length === 0 && /Another review of feat\/sr\d+ is running/.test(r.stderr), "a second review of the same feature waits for the first", r.stderr);
+  writeFileSync(lockFile, "999999");
+  r = review(fL);
+  check(r.status === 0 && !existsSync(lockFile), "a lock left by a process that is gone is taken over, and released after", r.stderr + r.stdout.slice(-200));
+  // The spec reviewer and the design reviewers get the spec's text in their prompts.
+  const lastPrompts = readFileSync(p(TMP, "claude-prompts.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).slice(-4);
+  check(lastPrompts.length === 4 && lastPrompts.every((x) => x.prompt.includes(`----- BEGIN specs/feat/sr${fL.n}.md -----`) && x.prompt.includes(`Feature sr${fL.n}.`) && /VERDICT: blocking=<[^>]+> owner_decisions=<[^>]+>\s*$/.test(x.prompt)),
+    "every spec reviewer is given the spec word for word, with the VERDICT line still last");
 
   // 6. designModel and skipAdvisory.
   useCfg({ designModel: "haiku", skipAdvisory: true });

@@ -262,10 +262,14 @@ Reviewers aren't subagents. The review scripts start each one as its own headles
 `claude -p` session on a fixed model, so no agent can steer a verdict. Each must end with a
 `VERDICT:` line; a missing or crashed verdict fails.
 
-Spec and tickets reviewers read frozen copies kept with the review's records in `.git`: the spec
-exactly as hashed, and the tickets exactly as committed. Editing the worktree during a review
-can't change what they read or what the receipt names. A tickets review counts only for the spec
-version it was checked against; after the spec changes and is approved again, review the tickets again.
+Spec and tickets reviewers are given the exact text they judge in their prompts: the spec's bytes
+as hashed, and each ticket as committed (read from git by the tree's hash). Nothing is copied to
+disk, so editing the worktree during a review can't change what they judge or what the receipt
+names. The tickets folder may hold only plain files named `NN-slug.md`, directly in it: a subfolder,
+symlink or submodule fails the review before any reviewer runs. A tickets review counts only for the
+spec version it was checked against; after the spec changes and is approved again, review the
+tickets again. One review of a feature runs at a time; a second one started meanwhile stops and
+says so. Each reviewer is logged as it starts, so the dashboard names it while it runs.
 
 | Code reviewer | Model | Blocks the merge on |
 |---|---|---|
@@ -445,6 +449,9 @@ In your own terminal, rarely, and say why in the commit message:
   from it.
 - **Permissions don't ship with the plugin.** The deny list must be in each project's
   `.claude/settings.json` (setup merges it in).
+- **Reviewers read text an agent wrote.** A spec or ticket could carry wording aimed at the
+  reviewer. The reviewers are told to judge it, not follow it, and you approve after reading the
+  brief, but no check can rule this out.
 - **Delegation is an instruction, not a hook.** Only subagents and reviewers are pinned to models.
 - **The dashboard is readable by any local process while it runs,** including an agent's shell,
   and with `autoStart` it runs until you stop it or restart the computer. It is read-only.

@@ -359,13 +359,14 @@ function overview(t, extra) {
 
 /**
  * The reviewer runs the review scripts recorded: session id -> { name, target, model, decision }.
- * A run still in progress has no event yet; it is recognised by its prompt instead.
+ * Each run is logged as it starts ("review-start", no decision yet) and again with its result;
+ * events are read oldest first, so the result replaces the start.
  */
 export function reviewerRuns(root, cfg) {
   const runs = new Map();
   if (!cfg) return runs;
   for (const e of readEvents(root, cfg, { days: 30, limit: Infinity })) {
-    if (e.kind === "review" && e.session && e.reviewer) {
+    if ((e.kind === "review" || e.kind === "review-start") && e.session && e.reviewer) {
       runs.set(e.session, { name: e.reviewer, target: e.target, model: e.model, decision: e.decision, detail: e.reason, branch: e.branch ?? null, script: e.script, stage: e.stage ?? null });
     }
   }
@@ -465,7 +466,8 @@ export function listAgents(root, { days = 1, projectsDir, cfg = null } = {}) {
     }));
     const r = s.reviewer;
     return {
-      id: s.session, kind: r ? "reviewer" : "session", name: r ? `${r.name} reviewer` : "Main session",
+      // A reviewer recognised only by its prompt (started by an older plugin version) has no name yet.
+      id: s.session, kind: r ? "reviewer" : "session", name: r ? (r.name === "reviewer" ? "AI reviewer" : `${r.name} reviewer`) : "Main session",
       model: s.models.at(-1) ?? null, tokens: s.tokens, branch: s.branch ?? null,
       brief: r ? `Reviewing ${reviewWhat(r)}${r.target ?? s.branch ?? "the project"}`
         : firstLine(s.title) || firstLine(s.prompts.at(-1)) || "Waiting for your first message",

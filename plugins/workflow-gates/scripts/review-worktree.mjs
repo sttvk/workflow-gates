@@ -215,6 +215,7 @@ async function reviewCode({ name, model, skill, instructions, focus, rating, blo
 
   const { verdict, sessionId, report } = await runReview({
     name, model, prompt, cwd: root, outDir, keys: ["blocking", "owner_decisions"], cfg, label: `${name} (${branch})`,
+    meta: { target: branch, branch, script: "reviewer" },
   });
   if (!verdict) return { ...base, ran: true, basis: head, sessionId, report, ok: false, detail: `no VERDICT line, so it can't be trusted (report: ${report})` };
   const { blocking: b, owner_decisions: d } = verdict;

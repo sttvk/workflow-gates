@@ -9,6 +9,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
+import { logEvent } from "../../hooks/lib.mjs";
 
 /** Fill {spec}, {tickets}, {ticket} and {docs} in a reviewer's text. */
 export function fill(text, values) {
@@ -45,12 +46,20 @@ function cliFlags() {
  * The prompt must ask for a last line "VERDICT: key=<n> key=<n>"; `keys` lists the keys.
  * Returns { output, verdict, sessionId, report }: verdict is { key: number }, or null if the line
  * is missing; sessionId is the reviewer's Claude session (null if this claude can't be given one).
- * `label` names the run for people, e.g. "security (feat/x--01)".
+ * `label` names the run for people, e.g. "security (feat/x--01)". `meta` ({ target, branch, stage,
+ * script }) is logged as the run starts, so the dashboard can name a reviewer that is still running
+ * (its result is logged by the caller when it ends).
  */
-export async function runReview({ name, model, prompt, cwd, outDir, keys, cfg, label = name }) {
+export async function runReview({ name, model, prompt, cwd, outDir, keys, cfg, label = name, meta = {} }) {
   if (!model) throw new Error(`reviewer "${name}" has no model in .claude/workflow.json`);
   const sessionId = cliFlags().sessionId ? randomUUID() : null;
   const title = cliFlags().name ? `review: ${label}` : null;
+  if (sessionId) {
+    logEvent(cfg.main, cfg, {
+      kind: "review-start", reviewer: name, model, session: sessionId, target: meta.target ?? null, branch: meta.branch ?? null,
+      stage: meta.stage ?? null, script: meta.script ?? "reviewer",
+    });
+  }
   const { output, ok } = await runClaude(prompt, model, cwd, reviewerSettings(outDir), cfg.reviewerEnv, { sessionId, title, name });
   const report = `${name}-review.md`;
   writeFileSync(path.join(outDir, report), output);
