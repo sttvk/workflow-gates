@@ -18,11 +18,11 @@
 // committed tree by its hash). Nothing is copied to disk, and later worktree edits change nothing.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   git, currentBranch, reviewDir, featureOf, specPaths, blobOfFile, approvalFile, planReceipt, readJson, scriptCmd, logEvent, isSmallChange,
-  specRoundsFile,
+  specRoundsFile, readPlainFile, hashBytes,
 } from "../hooks/lib.mjs";
 import { checkSpecSections } from "./lib/static-checks.mjs";
 import { fill, runReview } from "./lib/reviewers.mjs";
@@ -39,8 +39,8 @@ const small = isSmallChange(branch, cfg);
 if (small && kind === "tickets") die(`${branch} is a small change: it has no tickets. Review its note with: ${scriptCmd("review-plan")} spec <worktree>`);
 // The spec is read once. Its hash is taken from these exact bytes, and the copy kept for carry-over
 // is these bytes, so they can't differ from what the receipt names.
-const specBytes = existsSync(path.join(root, spec)) ? readFileSync(path.join(root, spec)) : die(`${spec} does not exist. The planner writes it first.`);
-const specBlob = hashBytes(specBytes);
+const specBytes = readSpec();
+const specBlob = hashBytes(specBytes, root) ?? die("git hash-object failed.");
 const autoApproved = () => small && cfg.smallChanges.autoApprove;
 
 // ---------- what exactly is reviewed ----------
@@ -177,7 +177,8 @@ const design = featureSpec ? cfg.review.specReviewers.filter((d) => !(sr.skipAdv
   return { name: d.name, model, advisory: !!d.advisory, label: `${d.name} (spec of ${feature})`, prompt, promptKey };
 }) : [];
 
-if (featureSpec) writeFileSync(path.join(outDir, "spec.md"), specBytes); // the reviewed bytes, for later rounds' carry-over
+// The reviewed bytes: for later rounds' carry-over, and the version the dashboard shows the owner.
+if (kind === "spec") writeFileSync(path.join(outDir, "spec.md"), specBytes);
 
 async function run(x) {
   if (!x.model) return { ...x, ok: false, verdict: null, output: "", detail: `no model set for "${x.name}" in .claude/workflow.json` };
@@ -299,10 +300,18 @@ function specLinesSince(blob) {
   return n;
 }
 
-/** Git's hash of these bytes, as `git hash-object` gives for the file. */
-function hashBytes(bytes) {
-  const res = spawnSync("git", ["hash-object", "--stdin"], { cwd: root, input: bytes, encoding: "utf8" });
-  return res.status === 0 ? res.stdout.trim() : die(`git hash-object failed: ${res.stderr}`);
+/**
+ * The spec's bytes. It must be a plain file: not a link (which would show the reviewers, and the
+ * owner's dashboard, some other file) and not a special file (reading a pipe would hang).
+ */
+function readSpec() {
+  const full = path.join(root, spec);
+  if (!existsSync(full) && !isLink(full)) die(`${spec} does not exist. The planner writes it first.`);
+  return readPlainFile(full) ?? die(`${spec} must be a plain file, not a link or anything else. The planner writes it as an ordinary file.`);
+}
+
+function isLink(full) {
+  try { return lstatSync(full).isSymbolicLink(); } catch { return false; }
 }
 
 /**

@@ -374,12 +374,15 @@ stop your dashboard. A program on your machine could stop it, which only closes 
 - **Plans tab:** one card per feature, features in progress first. Its spec's status in words (being
   written, in review, review found problems, waiting for `approve <feature>`, review stopped and
   waiting for `continue <feature>`, approved), the spec reviewer's brief for the current version,
-  the Owner Decisions recorded in it, and the full spec. The text is the feature worktree's copy, the
-  one agents are working on, else the committed one.
-- **Tickets tab:** per feature, every ticket with its full text and status (not started, being built,
+  the Owner Decisions recorded in it, and the full spec. The spec shown is the version last reviewed
+  (the review keeps a copy in `.git`), else the committed one; a newer version the planner hasn't had
+  reviewed yet is flagged as a draft in progress.
+- **Tickets tab:** per feature, every ticket as committed (what the tickets review checked), with its full text and status (not started, being built,
   review found problems, passed review, on main), and how many are on main.
 - Specs and tickets are shown formatted (headings, lists, tables, code), built from text only, so
-  nothing in a file can run in the page. Nothing can be edited there: an edit to a spec cancels its
+  nothing in a file can run in the page. The tabs read only git and the review records, never the
+  working folders, so a link or special file put in place of a spec can't make the page show another
+  file or hang. Nothing can be edited there: an edit to a spec cancels its
   approval, so changes go through Claude. Plans refresh every 10 seconds while their tab is open.
 - Tokens are weighted: each counted at its price relative to a fresh input token (cache reads 0.1x,
   cache writes 1.25x or 2x, output 5x). No dollar figures. Totals by model, stage, reviewer, feature
@@ -459,6 +462,10 @@ In your own terminal, rarely, and say why in the commit message:
   from it.
 - **Permissions don't ship with the plugin.** The deny list must be in each project's
   `.claude/settings.json` (setup merges it in).
+- **Plain files only where it matters.** A spec, and every staged gate file, must be a plain file:
+  the spec review and the gate review refuse a link or special file, and apply writes exactly the
+  bytes that were reviewed. Other checks (static checks on source files, the tests-passed record)
+  still read the working folder as it is; a special file there can only stall that agent's own run.
 - **Reviewers read text an agent wrote.** A spec or ticket could carry wording aimed at the
   reviewer. The reviewers are told to judge it, not follow it, and you approve after reading the
   brief, but no check can rule this out.

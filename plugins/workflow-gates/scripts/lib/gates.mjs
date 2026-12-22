@@ -4,9 +4,9 @@
 // e.g. gate-staging/.claude/workflow.json replaces .claude/workflow.json.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { git, currentBranch, isGateFile, planReceipt, readJson, recordsDir, reviewDir } from "../../hooks/lib.mjs";
+import { git, currentBranch, isGateFile, planReceipt, readJson, readPlainFile, recordsDir, reviewDir } from "../../hooks/lib.mjs";
 
 /** --staging <dir> from the arguments, else <root>/<stagingDir>. */
 export function stagingDir(root, cfg, argv) {
@@ -38,12 +38,24 @@ export function stagedFiles(staging, cfg) {
   return out;
 }
 
-/** One hash for the exact staged change: every path and its contents. */
-export function stagedHash(staging, files) {
+/**
+ * The staged change read once: each file's bytes and one hash over every path and its contents.
+ * Review and apply both use these bytes (never a second read), and each must be a plain file: a
+ * link would be reviewed as a link but applied as whatever it points to. Throws otherwise.
+ */
+export function snapshotStaged(staging, files) {
   const h = createHash("sha256");
-  for (const f of files) h.update(f + "\0").update(readFileSync(path.join(staging, f))).update("\0");
-  return h.digest("hex");
+  const out = files.map((f) => {
+    const bytes = readPlainFile(path.join(staging, f));
+    if (bytes === null) throw new Error(`${f} in the staging folder must be a plain file, not a link or anything else.`);
+    h.update(f + "\0").update(bytes).update("\0");
+    return { file: f, bytes, mode: lstatSync(path.join(staging, f)).mode & 0o777 };
+  });
+  return { files: out, hash: h.digest("hex") };
 }
+
+/** One hash for the exact staged change: every path and its contents. Throws as snapshotStaged does. */
+export const stagedHash = (staging, files) => snapshotStaged(staging, files).hash;
 
 /**
  * OWNER ONLY (apply-gates.mjs checks who runs it). Copies the reviewed staged files into the
@@ -54,7 +66,8 @@ export function applyGates(root, cfg, staging, { acceptWeakening = false, commit
   const log = [];
   const files = stagedFiles(staging, cfg);
   if (!files.length) throw new Error(`Nothing staged in ${staging}.`);
-  const hash = stagedHash(staging, files);
+  const snapshot = snapshotStaged(staging, files);
+  const hash = snapshot.hash;
 
   const review = readJson(planReceipt(root, cfg, "gates", hash));
   if (!review) throw new Error("These staged files haven't been reviewed (or changed since). Ask Claude to run review-gates.mjs.");
@@ -63,9 +76,11 @@ export function applyGates(root, cfg, staging, { acceptWeakening = false, commit
       `Read ${path.join(reviewDir(root, cfg, `gates-${hash}`), "gates-review.md")}, and if you agree, rerun with --accept-weakening.`);
   }
 
-  for (const f of files) {
-    mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
-    copyFileSync(path.join(staging, f), path.join(root, f));
+  // The bytes that were hashed and checked against the review, not a second read of the staging folder.
+  for (const { file, bytes, mode } of snapshot.files) {
+    mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    writeFileSync(path.join(root, file), bytes);
+    chmodSync(path.join(root, file), mode);
   }
   const hook = path.join(root, ".githooks", "reference-transaction");
   if (existsSync(hook)) chmodSync(hook, 0o755);

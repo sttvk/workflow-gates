@@ -4,9 +4,9 @@
 // Every project-specific value comes from the project's .claude/workflow.json, read from the
 // project's MAIN checkout (never from a worktree's copy, which a branch could change).
 // No config file means the plugin is off for that project.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { appendFileSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -545,8 +545,37 @@ export const specPaths = (feature, cfg) => ({
 });
 
 /** Content hash of a file in the working tree (same hash git gives it once committed). */
-export const blobOfFile = (root, rel) =>
-  existsSync(path.join(root, rel)) ? git(["hash-object", path.join(root, rel)], root) : null;
+/**
+ * A file's bytes, only if it is a plain file: null for a link, a folder, a pipe or anything else, and
+ * for a missing file. Files agents can replace (specs, staged gate files) are read only this way, so a
+ * link can't stand in for another file's contents and a pipe can't hang the reader.
+ */
+export function readPlainFile(full) {
+  let st;
+  try { st = lstatSync(full); } catch { return null; }
+  if (!st.isFile()) return null;
+  let fd = null;
+  try {
+    fd = openSync(full, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    return fstatSync(fd).isFile() ? readFileSync(fd) : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+/** Git's hash of these exact bytes (no filters), as review-plan records it. */
+export function hashBytes(bytes, cwd) {
+  const r = spawnSync("git", ["hash-object", "--stdin"], { cwd, input: bytes, encoding: "utf8" });
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
+/** A plain file's content hash in git's terms, or null (missing, or not a plain file: see readPlainFile). */
+export function blobOfFile(root, rel) {
+  const bytes = readPlainFile(path.join(root, rel));
+  return bytes === null ? null : hashBytes(bytes, root);
+}
 
 /** Content hash of a file as committed at HEAD. */
 export const blobAtHead = (root, rel) => git(["rev-parse", "-q", "--verify", `HEAD:${rel}`], root);

@@ -7,7 +7,8 @@
 //   listSessions  Claude Code's own transcripts for every checkout of the project: the main
 //                 session's prompts and tool calls, and each subagent's
 import { createHash } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -148,7 +149,12 @@ function gateChanges(root, cfg) {
   const staging = path.join(cfg.main, cfg.stagingDir);
   const files = listFiles(staging);
   if (!files.length) return null;
-  const hash = stagedHash(staging, files);
+  let hash;
+  try {
+    hash = stagedHash(staging, files);
+  } catch (err) {
+    return { files, hash: null, review: null, reports: [], problem: err.message }; // e.g. a staged link: it can't be reviewed
+  }
   const review = readJson(planReceipt(root, cfg, "gates", hash));
   return {
     files, hash,
@@ -479,34 +485,41 @@ export function listAgents(root, { days = 1, projectsDir, cfg = null } = {}) {
 
 // ---------- the plans and tickets tabs ----------
 
-const NOT_SHOWN = "(This file is a link, or points outside the project, so the dashboard doesn't show it.)";
+// The Plans and Tickets tabs never read the worktree: only git's objects and the review records,
+// which the review scripts write. So a link, a hard link or a special file an agent puts in place of
+// a spec or ticket can't make the dashboard show another file or hang.
+
+/** A committed file's exact text, from git's objects (a committed link shows only the path it names). */
+function committedText(root, ref, rel) {
+  const r = spawnSync("git", ["show", `${ref}:${rel}`], { cwd: root, encoding: "utf8", maxBuffer: 16 << 20 });
+  return r.status === 0 ? r.stdout : null;
+}
+
+/** The newest version of `feature`'s spec that the spec review read, from its records: { version, text, at }. */
+function lastReviewedSpec(root, cfg, feature, current) {
+  const dir = recordsDir(root, cfg, "reviews");
+  const copy = (name) => path.join(dir, name, "spec.md");
+  // The current version first: the one the owner approves.
+  if (current && existsSync(copy(`spec-${current}`))) return { version: current, text: readFileSync(copy(`spec-${current}`), "utf8") };
+  if (!existsSync(dir)) return null;
+  const reviewed = readdirSync(dir).filter((d) => /^spec-[0-9a-f]+$/.test(d))
+    .map((d) => ({ d, r: readJson(path.join(dir, d, "receipt.json")) }))
+    .filter(({ d, r }) => r?.feature === feature && existsSync(copy(d)))
+    .sort((a, b) => String(b.r.at).localeCompare(String(a.r.at)));
+  return reviewed.length ? { version: reviewed[0].d.slice(5), text: readFileSync(copy(reviewed[0].d), "utf8") } : null;
+}
 
 /**
- * A plan file's text: the feature worktree's copy (what agents are working on), else the committed one.
- * Only a regular file at exactly that path is read: an agent could make a spec or ticket a link to a
- * private file, and the dashboard must not serve that file to whoever asks it.
+ * Which spec text the Plans tab shows: the version last reviewed, else the committed one. `draft` is
+ * true when the worktree holds a newer version that hasn't been reviewed yet.
  */
-function planText(root, cfg, f, rel) {
-  if (!rel) return null;
-  if (f.worktree) {
-    const full = path.join(f.worktree, rel);
-    if (existsSync(full)) {
-      let fd = null;
-      try {
-        // No link anywhere on the way: the resolved path must be the worktree's own path to the file.
-        if (realpathSync(full) !== path.join(realpathSync(f.worktree), rel)) return NOT_SHOWN;
-        fd = openSync(full, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-        if (!fstatSync(fd).isFile()) return NOT_SHOWN;
-        return readFileSync(fd, "utf8");
-      } catch {
-        return NOT_SHOWN;
-      } finally {
-        if (fd !== null) closeSync(fd);
-      }
-    }
-  }
-  // The committed copy is read from git's objects, so a committed link shows only the path it names.
-  return git(["show", `${f.branch ?? cfg.mainBranch}:${rel}`], root);
+function shownSpec(root, cfg, f) {
+  const reviewed = lastReviewedSpec(root, cfg, f.feature, f.blob);
+  if (reviewed) return { ...reviewed, source: "reviewed", draft: !!f.blob && f.blob !== reviewed.version };
+  const ref = f.branch ?? cfg.mainBranch;
+  const text = committedText(root, ref, f.spec);
+  const version = text === null ? null : git(["rev-parse", "-q", "--verify", `${ref}:${f.spec}`], root);
+  return { version, text, source: text === null ? null : "committed", draft: !!f.blob && f.blob !== version };
 }
 
 /** Where a ticket is, in words: not started, being built, in review, passed, on main. */
@@ -536,17 +549,19 @@ function specStatus(f, paused) {
  */
 export function listPlans(root, cfg, { paused = () => false } = {}) {
   const features = buildState(root, cfg).features.map((f) => {
-    const brief = f.specReviewDir ? readReport(root, cfg, f.specReviewDir, "spec-review.md") : null;
+    const shown = shownSpec(root, cfg, f);
+    const brief = shown.source === "reviewed" ? readReport(root, cfg, `spec-${shown.version}`, "spec-review.md") : null;
+    const ref = f.branch ?? cfg.mainBranch;
     return {
       feature: f.feature, lane: f.lane, done: f.done, lastActivity: f.lastActivity,
       spec: {
-        path: f.spec, version: f.blob ? f.blob.slice(0, 8) : null, text: planText(root, cfg, f, f.spec),
+        path: f.spec, version: shown.version ? shown.version.slice(0, 8) : null, text: shown.text, source: shown.source, draft: shown.draft,
         status: specStatus(f, f.steps.approval.state !== "done" && paused(f.feature)),
         brief: brief ? brief.replace(/\n*^\s*\**VERDICT:.*$/gim, "").trim() : null,
         ownerDecisions: f.ownerDecisions || null,
       },
       tickets: f.lane === "small" ? [] : f.tickets.filter((t) => t.file).map((t) => {
-        const text = planText(root, cfg, f, t.file);
+        const text = committedText(root, ref, t.file); // as committed: what the tickets review checked
         return {
           nn: t.nn, path: t.file, branch: t.branch, text,
           title: text?.match(/^#\s+(.+)$/m)?.[1]?.trim() ?? t.slug.replace(/-/g, " "),

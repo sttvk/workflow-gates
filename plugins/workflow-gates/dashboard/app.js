@@ -117,11 +117,15 @@ function renderPlans({ features }) {
       h("h3", { text: f.feature }),
       f.lane === "small" ? h("span", { class: "model", text: "small change" }) : null,
       pill(f.spec.status)),
-    h("p", { class: "now" }, h("span", { class: "mono", text: f.spec.path }), f.spec.version ? ` · version ${f.spec.version}` : ""),
+    h("p", { class: "now" }, h("span", { class: "mono", text: f.spec.path }),
+      f.spec.version ? ` · ${f.spec.source === "reviewed" ? "reviewed" : "committed"} version ${f.spec.version}` : ""),
+    f.spec.draft ? h("p", { class: "now", text: f.spec.text
+      ? `Draft in progress: the planner has a newer version that hasn't been reviewed yet. This is the last ${f.spec.source} version.`
+      : "Draft in progress: nothing reviewed or committed yet. It appears here once its review runs." }) : null,
     f.spec.brief ? fold(`${f.feature}:brief`, "The reviewer's brief for you", markdown(f.spec.brief)) : null,
     f.spec.ownerDecisions ? fold(`${f.feature}:decisions`, "Your decisions recorded in the spec", markdown(f.spec.ownerDecisions)) : null,
     f.spec.text ? fold(`${f.feature}:spec`, `The full ${f.lane === "small" ? "note" : "spec"} (${f.spec.text.split("\n").length} lines)`, markdown(f.spec.text))
-      : h("p", { class: "empty", text: "No spec written yet." }))) : [h("p", { class: "empty", text: "No features yet. Ask Claude for one and its spec appears here." })]));
+      : f.spec.draft ? null : h("p", { class: "empty", text: "No spec written yet." }))) : [h("p", { class: "empty", text: "No features yet. Ask Claude for one and its spec appears here." })]));
 
   const withTickets = features.filter((f) => f.tickets.length);
   $("#tickets").replaceChildren(...(withTickets.length ? withTickets.map((f) => {

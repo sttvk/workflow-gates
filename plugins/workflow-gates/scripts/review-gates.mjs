@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { planReceipt, reviewDir, logEvent, PLUGIN_ROOT } from "../hooks/lib.mjs";
-import { listFiles, stagingDir, stagedFiles, stagedHash } from "./lib/gates.mjs";
+import { listFiles, stagingDir, stagedFiles, snapshotStaged } from "./lib/gates.mjs";
 import { runReview } from "./lib/reviewers.mjs";
 import { die, openProject } from "./lib/project.mjs";
 
@@ -39,13 +39,24 @@ if (pluginAt >= 0) {
     die(err.message);
   }
   if (!files.length) die(`Nothing staged in ${staging}. Put proposed gate files there at their real paths.`);
-  hash = stagedHash(staging, files);
-  // The diff the reviewer judges: each staged file against the live one (or new).
-  diff = files.map((f) => {
-    const live = path.join(root, f);
+  // Read once: the hash, the reviewer's diff and (later) the apply all use these exact bytes.
+  let snapshot;
+  try {
+    snapshot = snapshotStaged(staging, files);
+  } catch (err) {
+    die(err.message);
+  }
+  hash = snapshot.hash;
+  // The diff the reviewer judges: each staged file, as copied into the review's records, against the live one (or new).
+  const proposedDir = path.join(reviewDir(root, cfg, `gates-${hash}`), "proposed");
+  diff = snapshot.files.map(({ file, bytes }) => {
+    const copy = path.join(proposedDir, file);
+    mkdirSync(path.dirname(copy), { recursive: true });
+    writeFileSync(copy, bytes);
+    const live = path.join(root, file);
     const before = existsSync(live) ? live : "/dev/null"; // a new file shows in full
-    const run = spawnSync("git", ["diff", "--no-index", "--", before, path.join(staging, f)], { encoding: "utf8" });
-    return run.stdout || `(no change: ${f})`;
+    const run = spawnSync("git", ["diff", "--no-index", "--text", "--no-ext-diff", "--no-textconv", "--", before, copy], { encoding: "utf8" });
+    return (run.stdout || `(no change: ${file})`).replaceAll(copy, path.join(staging, file));
   }).join("\n");
   what = "the project's gate files";
 }

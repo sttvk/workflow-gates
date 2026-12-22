@@ -8,7 +8,7 @@
 // Prints one line per test and ends with "passed=N failed=M skipped=K"; exit 0 only with no failures.
 import { spawn, spawnSync } from "node:child_process";
 import http from "node:http";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, linkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -492,15 +492,32 @@ if (win) {
   write(p(R, "gate-staging", "src", "x.ts"), "x");
   check(run(R, "review-gates").status === 1, "gate review refuses non-gate files in staging");
   rmSync(p(R, "gate-staging", "src"), { recursive: true });
+  if (!win) {
+    // A staged gate file must be a plain file: a link would be reviewed as a link but applied as what it points to.
+    const target = p(TMP, "weak-settings.json");
+    write(target, JSON.stringify({ permissions: { allow: ["Bash(*)"] } }));
+    const linked = p(R, "gate-staging", ".claude", "settings.json");
+    symlinkSync(target, linked);
+    const lr = run(R, "review-gates");
+    check(lr.status === 1 && /must be a plain file/.test(lr.stderr), "gate review refuses a staged link", lr.stderr + lr.stdout.slice(-200));
+    let lerr = "";
+    try { applyGates(R, cfgR, stagingR); } catch (e) { lerr = e.message; }
+    check(/must be a plain file/.test(lerr), "apply refuses a staged link", lerr);
+    const dashI = await import(p(PLUGIN, "scripts", "lib", "dashboard-data.mjs"));
+    check(/must be a plain file/.test(dashI.buildState(R, lib.loadConfig(R)).gateChanges?.problem ?? ""), "the dashboard says the staged change can't be reviewed");
+    rmSync(linked);
+  }
   write(staged, JSON.stringify({ ...fixtureCfg, projectDocs: ["WEAKEN-ME"] }, null, 2));
   run(R, "review-gates");
   err = "";
   try { applyGates(R, cfgR, stagingR); } catch (e) { err = e.message; }
   check(/weaken/.test(err), "a weakening change needs --accept-weakening");
   write(staged, JSON.stringify({ ...fixtureCfg, projectDocs: ["PRD.md", "DESIGN.md"] }, null, 2));
+  const stagedText = readFileSync(staged, "utf8");
   const before = mainOid();
   const log = applyGates(R, cfgR, stagingR);
   check(log.some((l) => l.includes("Committed on main")) && mainOid() !== before, "apply commits the reviewed change on main", log.join(" | "));
+  check(readFileSync(p(R, ".claude", "workflow.json"), "utf8") === stagedText, "apply writes exactly the reviewed bytes");
   check(JSON.parse(readFileSync(cfgFile, "utf8")).projectDocs.includes("DESIGN.md") && !existsSync(stagingR), "files applied, staging cleared");
   check(lib.readJson(p(CD, "workflow-reviews", git(R, "rev-parse", "main^{tree}"), "receipt.json"))?.passed === true,
     "the applied gate commit has its own receipt, so the git hook accepts it");
@@ -643,29 +660,39 @@ check(subRow?.name === "implementer" && subRow.brief === "Build ticket 01" && su
     ["active", "done", "failed"].includes(t1.status.state), "tickets tab: each ticket's title, text, branch and status", JSON.stringify(t1));
   const waiting = dash.listPlans(R, lib.loadConfig(R), { paused: (f) => f === "feat/engine" }).features.find((f) => f.feature === "feat/engine");
   check(waiting.spec.status.state === "done", "an approved spec shows as approved even if its old review rounds were used up");
-  // A spec or tickets folder turned into a link to a private file is never served by the dashboard.
+  // The tabs read only git's objects and the review records, never the worktree: a link, a hard link or
+  // a pipe in place of a spec or ticket can't show another file or hang the dashboard.
   if (!win) {
     const secret = p(TMP, "private-key.txt");
     write(secret, "TOP-SECRET-KEY");
     const specFile = p(F, "specs", "feat", "engine.md");
+    const ticketFile = p(F, "specs", "feat", "engine", "tickets", "01-core.md");
     const specText = readFileSync(specFile, "utf8");
-    rmSync(specFile);
-    symlinkSync(secret, specFile);
-    const ticketsDir = p(F, "specs", "feat", "engine", "tickets");
-    const realTickets = p(TMP, "elsewhere-tickets");
-    cpSync(ticketsDir, realTickets, { recursive: true });
-    write(p(realTickets, "01-core.md"), "TOP-SECRET-KEY");
-    rmSync(ticketsDir, { recursive: true });
-    symlinkSync(realTickets, ticketsDir);
-    const linked = dash.listPlans(R, lib.loadConfig(R), { paused: () => false }).features.find((f) => f.feature === "feat/engine");
-    check(!JSON.stringify(linked).includes("TOP-SECRET-KEY") && /dashboard doesn't show it/.test(linked.spec.text) && /dashboard doesn't show it/.test(linked.tickets[0]?.text),
-      "a spec or ticket that is a link (or under a linked folder) is not shown", JSON.stringify(linked).slice(0, 300));
-    rmSync(specFile);
-    writeFileSync(specFile, specText);
-    rmSync(ticketsDir); // the link only
-    git(F, "checkout", "--", "specs/feat/engine/tickets"); // the committed tickets back in place
-    check(git(F, "status", "--porcelain") === "" && dash.listPlans(R, lib.loadConfig(R), { paused: () => false }).features.find((f) => f.feature === "feat/engine")?.spec.text === specText,
-      "the feature checkout is back as it was");
+    const ticketText = readFileSync(ticketFile, "utf8");
+    const plansOf = () => {
+      // In a child with a time limit: a dashboard that hung on a pipe would otherwise hang the tests.
+      const r = spawnSync(process.execPath, ["--input-type=module", "-e",
+        `const d = await import(${JSON.stringify(p(PLUGIN, "scripts", "lib", "dashboard-data.mjs"))}); const l = await import(${JSON.stringify(p(PLUGIN, "hooks", "lib.mjs"))});` +
+        `console.log(JSON.stringify(d.listPlans(${JSON.stringify(R)}, l.loadConfig(${JSON.stringify(R)})).features.find((f) => f.feature === "feat/engine")));`],
+      { env: ENV, encoding: "utf8", timeout: 20_000 });
+      return r.status === 0 ? JSON.parse(r.stdout) : { error: r.error?.message ?? r.stderr };
+    };
+    const cases = [
+      ["a link", () => { rmSync(specFile); symlinkSync(secret, specFile); rmSync(ticketFile); symlinkSync(secret, ticketFile); }],
+      ["a hard link", () => { rmSync(specFile); linkSync(secret, specFile); rmSync(ticketFile); linkSync(secret, ticketFile); }],
+      ["a pipe", () => { rmSync(specFile); spawnSync("mkfifo", [specFile]); rmSync(ticketFile); spawnSync("mkfifo", [ticketFile]); }],
+    ];
+    for (const [what, swap] of cases) {
+      swap();
+      const got = plansOf();
+      check(!got.error && !JSON.stringify(got).includes("TOP-SECRET-KEY") && got.spec.text === specText && got.spec.draft === (what === "a hard link") && got.tickets[0]?.text === ticketText,
+        `spec and ticket replaced by ${what}: the dashboard shows the committed text${what === "a hard link" ? ", marked as a draft in progress" : ""}`, JSON.stringify(got).slice(0, 300));
+      rmSync(specFile, { force: true });
+      rmSync(ticketFile, { force: true });
+      writeFileSync(specFile, specText);
+      writeFileSync(ticketFile, ticketText);
+    }
+    check(git(F, "status", "--porcelain") === "" && plansOf().spec?.draft === false, "the feature checkout is back as it was");
   }
 }
 check(dash.sessionDetail(R, "../s1", null, { projectsDir: PROJECTS }) === null && dash.sessionDetail(R, "s2", null, { projectsDir: PROJECTS }) === null, "session detail: no path tricks, no other project's sessions");
@@ -1279,6 +1306,35 @@ if (win) {
   const lastPrompts = readFileSync(p(TMP, "claude-prompts.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).slice(-4);
   check(lastPrompts.length === 4 && lastPrompts.every((x) => x.prompt.includes(`----- BEGIN specs/feat/sr${fL.n}.md -----`) && x.prompt.includes(`Feature sr${fL.n}.`) && /VERDICT: blocking=<[^>]+> owner_decisions=<[^>]+>\s*$/.test(x.prompt)),
     "every spec reviewer is given the spec word for word, with the VERDICT line still last");
+
+  // The Plans tab shows the version the review read; a newer, unreviewed edit is flagged as a draft.
+  useCfg({});
+  const fP = feature(SPEC);
+  check(review(fP).status === 0, "a spec passes its review");
+  const reviewedText = readFileSync(fP.spec, "utf8");
+  const planOf = () => dash.listPlans(R, lib.loadConfig(R)).features.find((f) => f.feature === fP.name);
+  let pl = planOf();
+  check(pl?.spec.source === "reviewed" && pl.spec.text === reviewedText && pl.spec.draft === false && /What the customer gets/.test(pl.spec.brief ?? ""),
+    "plans tab: the reviewed version, with the reviewer's brief", JSON.stringify(pl?.spec ?? null).slice(0, 300));
+  put(fP, SPEC + "an unreviewed change\n");
+  pl = planOf();
+  check(pl.spec.text === reviewedText && pl.spec.draft === true, "plans tab: an unreviewed edit shows as a draft; the reviewed text stays");
+
+  // The spec review reads only a plain file: a link or a pipe in its place is refused before any reviewer.
+  if (!win) {
+    const fX = feature(SPEC);
+    const target = p(TMP, "elsewhere-spec.md");
+    write(target, readFileSync(fX.spec, "utf8"));
+    rmSync(fX.spec);
+    symlinkSync(target, fX.spec);
+    r = review(fX);
+    check(r.status === 1 && r.ran.length === 0 && /must be a plain file/.test(r.stderr), "the spec review refuses a spec that is a link", r.stderr);
+    rmSync(fX.spec);
+    spawnSync("mkfifo", [fX.spec]);
+    const piped = spawnSync(process.execPath, [script("review-plan"), "spec", fX.dir], { env: { ...ENV, ...RENV }, encoding: "utf8", timeout: 20_000 });
+    check(piped.status === 1 && /must be a plain file/.test(piped.stderr), "the spec review refuses a pipe at once instead of hanging", piped.error?.message ?? piped.stderr);
+    rmSync(fX.spec);
+  }
 
   // 6. designModel and skipAdvisory.
   useCfg({ designModel: "haiku", skipAdvisory: true });
