@@ -508,6 +508,14 @@ if (win) {
     const lastPrompt = readFileSync(p(TMP, "claude-prompts.jsonl"), "utf8").trim().split("\n").pop();
     check(ar.status === 0 && lastPrompt.includes("ATTR-MARKER") && !/Binary files/.test(lastPrompt), "gate review shows the change in full whatever the project's git attributes say", lastPrompt.slice(0, 300));
     rmSync(p(R, ".gitattributes"));
+    // Nothing inherited changes the diff (here, git config from the environment asking for no context lines),
+    // and git's output reaches the reviewer unedited: "$&" in a file stays "$&", the headers name the file.
+    write(staged, JSON.stringify({ ...fixtureCfg, projectDocs: ["PRD.md", "DESIGN.md", "CTX-$&-MARKER.md"] }, null, 2));
+    const cr = spawnSync(process.execPath, [script("review-gates")], { cwd: R, encoding: "utf8",
+      env: { ...ENV, ...RENV, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "diff.context", GIT_CONFIG_VALUE_0: "0" } });
+    const ctxPrompt = JSON.parse(readFileSync(p(TMP, "claude-prompts.jsonl"), "utf8").trim().split("\n").pop()).prompt;
+    check(cr.status === 0 && ctxPrompt.includes('"CTX-$&-MARKER.md"') && ctxPrompt.includes("--- a/.claude/workflow.json") && ctxPrompt.includes("+++ b/.claude/workflow.json") &&
+      /^ {3}"projectDocs": \[$/m.test(ctxPrompt), "gate review: inherited git settings can't trim the diff, and git's output is shown unedited", `status ${cr.status} ${cr.stderr}\n` + ctxPrompt.slice(ctxPrompt.indexOf("```diff"), ctxPrompt.indexOf("```diff") + 900));
     write(staged, JSON.stringify({ ...fixtureCfg, projectDocs: ["PRD.md", "DESIGN.md"] }, null, 2));
   }
   write(p(R, "gate-staging", "src", "x.ts"), "x");

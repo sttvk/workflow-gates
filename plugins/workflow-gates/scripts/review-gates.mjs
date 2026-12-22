@@ -21,6 +21,22 @@ import { die, openProject } from "./lib/project.mjs";
 const { root, cfg } = openProject(process.cwd());
 const pluginAt = process.argv.indexOf("--plugin");
 
+/**
+ * `git diff --no-index` of two paths, as the reviewer reads it. Run in `dir` (a fresh, empty folder
+ * outside any repository) with no inherited GIT_* settings, no system, global or repository config
+ * and no attributes, so nothing outside these two paths can change what the diff shows. Returns the
+ * diff ("" when the two are the same); stops the review if git fails or the output is cut off.
+ */
+function isolatedDiff(dir, left, right, extra = []) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
+  Object.assign(env, { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: path.dirname(dir), GIT_DIR: path.join(dir, "no-repo") });
+  const run = spawnSync("git", ["-c", "core.attributesFile=/dev/null", "diff", "--no-index", "--text", "--no-ext-diff", "--no-textconv", ...extra, "--", left, right],
+    { cwd: dir, env, encoding: "utf8", maxBuffer: 256 << 20 });
+  // Status 0 is no change, 1 is a diff; anything else (or a cut-off output) means the reviewer can't see it all.
+  if (run.error || (run.status !== 0 && run.status !== 1)) die(`Couldn't show the change to ${right} in full: ${run.error?.message ?? run.stderr}`);
+  return run.status === 0 ? "" : run.stdout;
+}
+
 let files, hash, diff, what;
 if (pluginAt >= 0) {
   // A new plugin version against the installed one.
@@ -35,12 +51,12 @@ if (pluginAt >= 0) {
     return [f, read ? createHash("sha256").update(read.bytes).digest("hex") : null, read?.executable ?? null];
   });
   hash = `plugin-${createHash("sha256").update(JSON.stringify(listing)).digest("hex")}`;
-  const run = spawnSync("git", ["-c", "core.attributesFile=/dev/null", "diff", "--no-index", "--text", "--no-ext-diff", "--no-textconv", "--", PLUGIN_ROOT, proposed], {
-    cwd: os.tmpdir(), encoding: "utf8", maxBuffer: 256 << 20,
-    env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: os.tmpdir() },
-  });
-  if (run.error || (run.status !== 0 && run.status !== 1)) die(`Couldn't show the change in full: ${run.error?.message ?? run.stderr}`);
-  diff = run.stdout;
+  const empty = mkdtempSync(path.join(os.tmpdir(), "gate-diff-"));
+  try {
+    diff = isolatedDiff(empty, PLUGIN_ROOT, proposed);
+  } finally {
+    rmSync(empty, { recursive: true, force: true });
+  }
   what = `a new version of the workflow-gates plugin (installed: ${PLUGIN_ROOT}, proposed: ${proposed})`;
 } else {
   const staging = stagingDir(root, cfg, process.argv);
@@ -59,35 +75,28 @@ if (pluginAt >= 0) {
   }
   hash = snapshot.hash;
   // The diff the reviewer judges: each staged file, as copied into the review's records, against the live one (or new).
-  // Both sides are copied into a fresh folder outside the project and diffed there, with no git config or
-  // attributes, so nothing in the project can change how the diff reads: the reviewer sees the bytes as applied.
+  // Both sides are copied into a fresh folder outside the project, as a/<file> and b/<file>, and diffed
+  // there by those names (see isolatedDiff): git's output is shown as it is, never edited afterwards.
   const proposedDir = path.join(reviewDir(root, cfg, `gates-${hash}`), "proposed");
   const sides = mkdtempSync(path.join(os.tmpdir(), "gate-diff-"));
   try {
-    diff = snapshot.files.map(({ file, bytes, mode }, i) => {
+    diff = snapshot.files.map(({ file, bytes, mode }) => {
       const copy = path.join(proposedDir, file);
       mkdirSync(path.dirname(copy), { recursive: true });
       writeFileSync(copy, bytes);
       chmodSync(copy, mode);
-      const after = path.join(sides, `${i}-after`);
-      writeFileSync(after, bytes);
-      chmodSync(after, mode);
+      const side = (ab, b, m) => {
+        const full = path.join(sides, ab, file);
+        mkdirSync(path.dirname(full), { recursive: true });
+        writeFileSync(full, b);
+        chmodSync(full, m);
+        return `${ab}/${file}`;
+      };
+      const after = side("b", bytes, mode);
       const live = readPlainFileWithMode(path.join(root, file));
       if (live === null && existsAt(path.join(root, file))) die(`${file} in the project is not a plain file, so the change to it can't be shown in full.`);
-      let before = "/dev/null"; // a new file shows in full
-      if (live) {
-        before = path.join(sides, `${i}-before`);
-        writeFileSync(before, live.bytes);
-        chmodSync(before, live.executable ? 0o755 : 0o644);
-      }
-      const run = spawnSync("git", ["-c", "core.attributesFile=/dev/null", "diff", "--no-index", "--text", "--no-ext-diff", "--no-textconv", "--", before, after], {
-        cwd: sides, encoding: "utf8", maxBuffer: 256 << 20,
-        env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: os.tmpdir(), GIT_DIR: path.join(sides, "no-repo") },
-      });
-      // Status 0 is no change, 1 is a diff; anything else (or a cut-off output) means the reviewer can't see it all.
-      if (run.error || (run.status !== 0 && run.status !== 1)) die(`Couldn't show the change to ${file} in full: ${run.error?.message ?? run.stderr}`);
-      if (run.status === 0) return `(no change: ${file})`;
-      return run.stdout.replaceAll(after, `b/${file}`).replaceAll(before, `a/${file}`);
+      const before = live ? side("a", live.bytes, live.executable ? 0o755 : 0o644) : "/dev/null"; // a new file shows in full
+      return isolatedDiff(sides, before, after, ["--no-prefix"]) || `(no change: ${file})`;
     }).join("\n");
   } finally {
     rmSync(sides, { recursive: true, force: true });
