@@ -8,7 +8,7 @@
 // Prints one line per test and ends with "passed=N failed=M skipped=K"; exit 0 only with no failures.
 import { spawn, spawnSync } from "node:child_process";
 import http from "node:http";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -643,6 +643,30 @@ check(subRow?.name === "implementer" && subRow.brief === "Build ticket 01" && su
     ["active", "done", "failed"].includes(t1.status.state), "tickets tab: each ticket's title, text, branch and status", JSON.stringify(t1));
   const waiting = dash.listPlans(R, lib.loadConfig(R), { paused: (f) => f === "feat/engine" }).features.find((f) => f.feature === "feat/engine");
   check(waiting.spec.status.state === "done", "an approved spec shows as approved even if its old review rounds were used up");
+  // A spec or tickets folder turned into a link to a private file is never served by the dashboard.
+  if (!win) {
+    const secret = p(TMP, "private-key.txt");
+    write(secret, "TOP-SECRET-KEY");
+    const specFile = p(F, "specs", "feat", "engine.md");
+    const specText = readFileSync(specFile, "utf8");
+    rmSync(specFile);
+    symlinkSync(secret, specFile);
+    const ticketsDir = p(F, "specs", "feat", "engine", "tickets");
+    const realTickets = p(TMP, "elsewhere-tickets");
+    cpSync(ticketsDir, realTickets, { recursive: true });
+    write(p(realTickets, "01-core.md"), "TOP-SECRET-KEY");
+    rmSync(ticketsDir, { recursive: true });
+    symlinkSync(realTickets, ticketsDir);
+    const linked = dash.listPlans(R, lib.loadConfig(R), { paused: () => false }).features.find((f) => f.feature === "feat/engine");
+    check(!JSON.stringify(linked).includes("TOP-SECRET-KEY") && /dashboard doesn't show it/.test(linked.spec.text) && /dashboard doesn't show it/.test(linked.tickets[0]?.text),
+      "a spec or ticket that is a link (or under a linked folder) is not shown", JSON.stringify(linked).slice(0, 300));
+    rmSync(specFile);
+    writeFileSync(specFile, specText);
+    rmSync(ticketsDir); // the link only
+    git(F, "checkout", "--", "specs/feat/engine/tickets"); // the committed tickets back in place
+    check(git(F, "status", "--porcelain") === "" && dash.listPlans(R, lib.loadConfig(R), { paused: () => false }).features.find((f) => f.feature === "feat/engine")?.spec.text === specText,
+      "the feature checkout is back as it was");
+  }
 }
 check(dash.sessionDetail(R, "../s1", null, { projectsDir: PROJECTS }) === null && dash.sessionDetail(R, "s2", null, { projectsDir: PROJECTS }) === null, "session detail: no path tricks, no other project's sessions");
 

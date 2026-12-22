@@ -7,7 +7,7 @@
 //   listSessions  Claude Code's own transcripts for every checkout of the project: the main
 //                 session's prompts and tool calls, and each subagent's
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -479,13 +479,33 @@ export function listAgents(root, { days = 1, projectsDir, cfg = null } = {}) {
 
 // ---------- the plans and tickets tabs ----------
 
-/** A plan file's text: the feature worktree's copy (what agents are working on), else the committed one. */
+const NOT_SHOWN = "(This file is a link, or points outside the project, so the dashboard doesn't show it.)";
+
+/**
+ * A plan file's text: the feature worktree's copy (what agents are working on), else the committed one.
+ * Only a regular file at exactly that path is read: an agent could make a spec or ticket a link to a
+ * private file, and the dashboard must not serve that file to whoever asks it.
+ */
 function planText(root, cfg, f, rel) {
   if (!rel) return null;
   if (f.worktree) {
     const full = path.join(f.worktree, rel);
-    if (existsSync(full)) return readFileSync(full, "utf8");
+    if (existsSync(full)) {
+      let fd = null;
+      try {
+        // No link anywhere on the way: the resolved path must be the worktree's own path to the file.
+        if (realpathSync(full) !== path.join(realpathSync(f.worktree), rel)) return NOT_SHOWN;
+        fd = openSync(full, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+        if (!fstatSync(fd).isFile()) return NOT_SHOWN;
+        return readFileSync(fd, "utf8");
+      } catch {
+        return NOT_SHOWN;
+      } finally {
+        if (fd !== null) closeSync(fd);
+      }
+    }
   }
+  // The committed copy is read from git's objects, so a committed link shows only the path it names.
   return git(["show", `${f.branch ?? cfg.mainBranch}:${rel}`], root);
 }
 
