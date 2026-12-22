@@ -371,6 +371,16 @@ stop your dashboard. A program on your machine could stop it, which only closes 
   or the session's title), and its latest step. An agent counts as running if its transcript changed
   in the last 5 minutes.
 - **Finished today:** the last 12 agents that stopped in the past 24 hours, in the same form.
+- **Plans tab:** one card per feature, features in progress first. Its spec's status in words (being
+  written, in review, review found problems, waiting for `approve <feature>`, review stopped and
+  waiting for `continue <feature>`, approved), the spec reviewer's brief for the current version,
+  the Owner Decisions recorded in it, and the full spec. The text is the feature worktree's copy, the
+  one agents are working on, else the committed one.
+- **Tickets tab:** per feature, every ticket with its full text and status (not started, being built,
+  review found problems, passed review, on main), and how many are on main.
+- Specs and tickets are shown formatted (headings, lists, tables, code), built from text only, so
+  nothing in a file can run in the page. Nothing can be edited there: an edit to a spec cancels its
+  approval, so changes go through Claude. Plans refresh every 10 seconds while their tab is open.
 - Tokens are weighted: each counted at its price relative to a fresh input token (cache reads 0.1x,
   cache writes 1.25x or 2x, output 5x). No dollar figures. Totals by model, stage, reviewer, feature
   and ticket are still served as JSON at `/api/usage?days=7` (1 to 90 days).
@@ -453,7 +463,8 @@ In your own terminal, rarely, and say why in the commit message:
   reviewer. The reviewers are told to judge it, not follow it, and you approve after reading the
   brief, but no check can rule this out.
 - **Delegation is an instruction, not a hook.** Only subagents and reviewers are pinned to models.
-- **The dashboard is readable by any local process while it runs,** including an agent's shell,
+- **The dashboard is readable by any local process while it runs** (specs and tickets included, which
+  are files those processes can read anyway), including an agent's shell,
   and with `autoStart` it runs until you stop it or restart the computer. It is read-only.
   Set `dashboard.autoStart: false` if that matters to you.
 - **Windows:** the owner-only checks (approve, apply-gates, init) can't inspect the process tree,

@@ -19,7 +19,13 @@
     </div>
   </header>
 
-  <main class="board">
+  <nav class="tabs" role="tablist" aria-label="Dashboard views">
+    <button type="button" role="tab" id="tab-agents" data-tab="agents" aria-controls="view-agents" aria-selected="true">Agents</button>
+    <button type="button" role="tab" id="tab-plans" data-tab="plans" aria-controls="view-plans" aria-selected="false" tabindex="-1">Plans</button>
+    <button type="button" role="tab" id="tab-tickets" data-tab="tickets" aria-controls="view-tickets" aria-selected="false" tabindex="-1">Tickets</button>
+  </nav>
+
+  <main class="board" id="view-agents" role="tabpanel" aria-labelledby="tab-agents">
     <section aria-labelledby="running-h">
       <h2 id="running-h">Running now</h2>
       <div id="running"></div>
@@ -32,6 +38,17 @@
 
     <p class="note quiet">Tokens are weighted: each counted at its price relative to a fresh input token
       (cache reads 0.1×, cache writes 1.25–2×, output 5×).</p>
+  </main>
+
+  <main class="board" id="view-plans" role="tabpanel" aria-labelledby="tab-plans" hidden>
+    <p class="note quiet">Each feature's spec as the agents are working on it, where it stands, and the reviewer's brief.
+      Read-only: an edit to a spec cancels its approval, so changes go through Claude.</p>
+    <div id="plans"></div>
+  </main>
+
+  <main class="board" id="view-tickets" role="tabpanel" aria-labelledby="tab-tickets" hidden>
+    <p class="note quiet">The tickets each approved spec was split into, and how far each has got. Read-only.</p>
+    <div id="tickets"></div>
   </main>
   <noscript>This dashboard needs JavaScript.</noscript>
 </body>

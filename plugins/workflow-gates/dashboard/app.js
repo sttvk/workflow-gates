@@ -1,8 +1,15 @@
-// Workflow gates dashboard: which agents are running, the tokens each has used, and a one-line
-// brief of what each is doing. It polls the local server and draws what it gets. Everything from
-// the server goes into the page as text (textContent), never as HTML: transcripts are arbitrary text.
+// Workflow gates dashboard. Three tabs: Agents (which are running, the tokens each has used, and a
+// one-line brief of what each is doing), Plans (each feature's spec and where it stands) and Tickets.
+// It polls the local server and draws what it gets. Everything from the server goes into the page as
+// text nodes, never as HTML: transcripts, specs and tickets are text agents wrote.
 
 const POLL_MS = 3000;
+const PLANS_MS = 10_000; // specs and tickets change slowly, and reading them costs more
+const TABS = ["agents", "plans", "tickets"];
+let tab = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "agents";
+let plansJson = ""; // the last plans answer drawn, so an unchanged one isn't drawn again
+let plansAt = 0;
+const open = new Set(); // which <details> the owner opened, kept across redraws
 const DONE_LIMIT = 12;
 const $ = (sel) => document.querySelector(sel);
 let lastOk = 0;
@@ -45,6 +52,130 @@ function row(a, { child = false } = {}) {
     a.now ? h("p", { class: `now${a.now.error ? " error" : ""}` },
       h("span", { class: "mono", text: a.now.text }), ` · ${a.active ? ago(a.now.at) : `finished ${ago(a.updated)}`}`) : null);
 }
+
+// ---------- a small, safe Markdown view ----------
+// Enough for specs and tickets: headings, lists, tables, code blocks, **bold** and `code`.
+// Built from elements and text nodes only, so nothing in a file can become HTML or script.
+
+function inline(text) {
+  return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/).filter(Boolean).map((part) =>
+    part.startsWith("**") && part.endsWith("**") && part.length > 4 ? h("strong", { text: part.slice(2, -2) })
+      : part.startsWith("`") && part.endsWith("`") && part.length > 2 ? h("code", { text: part.slice(1, -1) })
+        : document.createTextNode(part));
+}
+
+function markdown(text) {
+  const out = [];
+  const lines = String(text ?? "").replace(/\r\n/g, "\n").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*```/.test(line)) {
+      const code = [];
+      while (++i < lines.length && !/^\s*```/.test(lines[i])) code.push(lines[i]);
+      out.push(h("pre", { text: code.join("\n") }));
+    } else if (/^#{1,6}\s/.test(line)) {
+      const level = Math.min(line.match(/^#+/)[0].length + 2, 6);
+      out.push(h(`h${level}`, {}, inline(line.replace(/^#+\s+/, ""))));
+    } else if (/^\s*\|/.test(line)) {
+      const rows = [];
+      for (; i < lines.length && /^\s*\|/.test(lines[i]); i++) {
+        if (!/^\s*\|?[\s:|-]+$/.test(lines[i])) rows.push(lines[i].trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim()));
+      }
+      i--;
+      if (!rows.length) continue;
+      const [head, ...body] = rows;
+      out.push(h("div", { class: "table-wrap" }, h("table", {},
+        h("thead", {}, h("tr", {}, ...head.map((c) => h("th", {}, inline(c))))),
+        h("tbody", {}, ...body.map((r) => h("tr", {}, ...r.map((c) => h("td", {}, inline(c)))))))));
+    } else if (/^\s*([-*+]|\d+\.)\s/.test(line)) {
+      const ordered = /^\s*\d+\./.test(line);
+      const items = [];
+      for (; i < lines.length && /^\s*([-*+]|\d+\.)\s/.test(lines[i]); i++) items.push(h("li", {}, inline(lines[i].replace(/^\s*([-*+]|\d+\.)\s+/, ""))));
+      i--;
+      out.push(h(ordered ? "ol" : "ul", {}, ...items));
+    } else if (line.trim()) {
+      const para = [line];
+      while (i + 1 < lines.length && lines[i + 1].trim() && !/^(\s*```|#{1,6}\s|\s*\||\s*([-*+]|\d+\.)\s)/.test(lines[i + 1])) para.push(lines[++i]);
+      out.push(h("p", {}, inline(para.join(" "))));
+    }
+  }
+  return h("div", { class: "doc" }, ...out);
+}
+
+/** A section the owner can open and close; stays open across redraws. */
+function fold(key, summary, body) {
+  const d = h("details", { class: "fold", open: open.has(key) }, h("summary", {}, ...[summary].flat()), body);
+  d.addEventListener("toggle", () => (d.open ? open.add(key) : open.delete(key)));
+  return d;
+}
+
+const pill = (status) => h("span", { class: "pill", "data-state": status.state, text: status.text });
+
+function renderPlans({ features }) {
+  $("#plans").replaceChildren(...(features.length ? features.map((f) => h("article", { class: "plan" },
+    h("div", { class: "plan-head" },
+      h("h3", { text: f.feature }),
+      f.lane === "small" ? h("span", { class: "model", text: "small change" }) : null,
+      pill(f.spec.status)),
+    h("p", { class: "now" }, h("span", { class: "mono", text: f.spec.path }), f.spec.version ? ` · version ${f.spec.version}` : ""),
+    f.spec.brief ? fold(`${f.feature}:brief`, "The reviewer's brief for you", markdown(f.spec.brief)) : null,
+    f.spec.ownerDecisions ? fold(`${f.feature}:decisions`, "Your decisions recorded in the spec", markdown(f.spec.ownerDecisions)) : null,
+    f.spec.text ? fold(`${f.feature}:spec`, `The full ${f.lane === "small" ? "note" : "spec"} (${f.spec.text.split("\n").length} lines)`, markdown(f.spec.text))
+      : h("p", { class: "empty", text: "No spec written yet." }))) : [h("p", { class: "empty", text: "No features yet. Ask Claude for one and its spec appears here." })]));
+
+  const withTickets = features.filter((f) => f.tickets.length);
+  $("#tickets").replaceChildren(...(withTickets.length ? withTickets.map((f) => {
+    const done = f.tickets.filter((t) => t.status.text === "On main").length;
+    return h("section", { class: "ticket-group" },
+      h("div", { class: "plan-head" },
+        h("h3", { text: f.feature }),
+        h("span", { class: "tokens", text: `${done} of ${f.tickets.length} on main` })),
+      f.ticketsReview?.state === "failed" ? h("p", { class: "now error", text: `Tickets review found problems (${f.ticketsReview.detail}); the planner is fixing them.` }) : null,
+      ...f.tickets.map((t) => fold(`${f.feature}:${t.nn}`, [h("span", { class: "ticket-title" }, inline(t.title)), pill(t.status)],
+        h("div", {}, h("p", { class: "now" }, h("span", { class: "mono", text: t.path }), ` · branch ${t.branch}`), markdown(t.text)))));
+  }) : [h("p", { class: "empty", text: "No tickets yet. They appear once a spec is approved and the planner splits it." })]));
+}
+
+async function refreshPlans(force = false) {
+  if (!force && Date.now() - plansAt < PLANS_MS) return;
+  plansAt = Date.now();
+  try {
+    const r = await fetch("/api/plans", { cache: "no-store" });
+    const text = await r.text();
+    if (!r.ok) throw new Error(JSON.parse(text).error ?? r.statusText);
+    if (text !== plansJson) {
+      plansJson = text;
+      renderPlans(JSON.parse(text));
+    }
+  } catch (err) {
+    const where = tab === "tickets" ? "#tickets" : "#plans";
+    $(where).replaceChildren(h("p", { class: "empty", text: `Couldn't load the plans (${err.message}).` }));
+  }
+}
+
+// ---------- tabs ----------
+
+function showTab(name, { focus = false } = {}) {
+  tab = name;
+  for (const t of TABS) {
+    const button = $(`#tab-${t}`);
+    button.setAttribute("aria-selected", String(t === name));
+    button.tabIndex = t === name ? 0 : -1;
+    $(`#view-${t}`).hidden = t !== name;
+  }
+  if (focus) $(`#tab-${name}`).focus();
+  if (location.hash.slice(1) !== name) history.replaceState(null, "", `#${name}`);
+  if (name !== "agents") refreshPlans(true);
+}
+
+for (const t of TABS) $(`#tab-${t}`).addEventListener("click", () => showTab(t));
+$(".tabs").addEventListener("keydown", (e) => {
+  const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+  if (!step) return;
+  e.preventDefault();
+  showTab(TABS[(TABS.indexOf(tab) + step + TABS.length) % TABS.length], { focus: true });
+});
+window.addEventListener("hashchange", () => { const t = location.hash.slice(1); if (TABS.includes(t) && t !== tab) showTab(t); });
 
 function render({ sessions }) {
   const running = sessions.filter((s) => s.active);
@@ -119,8 +250,14 @@ $("#stop").addEventListener("click", async () => {
   }
 });
 
-document.addEventListener("visibilitychange", () => { if (!document.hidden && !stopped) refresh(); });
-setInterval(() => { if (!document.hidden && !stopped) refresh(); }, POLL_MS);
+const tick = () => {
+  if (document.hidden || stopped) return;
+  refresh();
+  if (tab !== "agents") refreshPlans();
+};
+document.addEventListener("visibilitychange", tick);
+setInterval(tick, POLL_MS);
 setInterval(tickLive, 1000);
 loadProject();
+showTab(tab);
 refresh();

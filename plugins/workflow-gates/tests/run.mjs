@@ -631,6 +631,19 @@ check(agentsView.length === 1 && mainRow.name === "Main session" && mainRow.brie
   mainRow.now?.text === "Bash: git merge x" && mainRow.now.error === true, "agents page: the main session with its brief and latest step", JSON.stringify(mainRow));
 check(subRow?.name === "implementer" && subRow.brief === "Build ticket 01" && subRow.active === false && subRow.model === "claude-sonnet-5-5" &&
   subRow.now?.text === "Write: …/feat-engine--01/tests/a.test.ts" && typeof subRow.tokens === "number", "agents page: a subagent's name, brief, model, tokens and latest step", JSON.stringify(subRow));
+// The Plans and Tickets tabs: each feature's spec text and status, and its tickets with text and status.
+{
+  const plans = dash.listPlans(R, lib.loadConfig(R), { paused: () => false }).features;
+  const eng = plans.find((f) => f.feature === "feat/engine");
+  check(eng && eng.spec.path === "specs/feat/engine.md" && eng.spec.text === readFileSync(p(F, "specs", "feat", "engine.md"), "utf8") &&
+    eng.spec.status.state === "done" && /Approved by you/.test(eng.spec.status.text) && eng.spec.version?.length === 8,
+    "plans tab: the spec's text, version and status", JSON.stringify(eng?.spec ?? null).slice(0, 300));
+  const t1 = eng?.tickets.find((t) => t.nn === "01");
+  check(t1 && t1.title === "01 core" && t1.text.startsWith("# 01 core") && t1.path === "specs/feat/engine/tickets/01-core.md" && t1.branch === "feat/engine--01" &&
+    ["active", "done", "failed"].includes(t1.status.state), "tickets tab: each ticket's title, text, branch and status", JSON.stringify(t1));
+  const waiting = dash.listPlans(R, lib.loadConfig(R), { paused: (f) => f === "feat/engine" }).features.find((f) => f.feature === "feat/engine");
+  check(waiting.spec.status.state === "done", "an approved spec shows as approved even if its old review rounds were used up");
+}
 check(dash.sessionDetail(R, "../s1", null, { projectsDir: PROJECTS }) === null && dash.sessionDetail(R, "s2", null, { projectsDir: PROJECTS }) === null, "session detail: no path tricks, no other project's sessions");
 
 section("K. dashboard server");
@@ -666,7 +679,10 @@ if (!base) {
   check(a.status === 200 && Array.isArray(JSON.parse(a.body).sessions), "GET /api/agents", a.body.slice(0, 200));
   const pageHtml = (await ask("/")).body;
   check(pageHtml.includes('id="running"') && pageHtml.includes('id="done"') && !pageHtml.includes('id="features"') && !pageHtml.includes('id="events"'),
-    "the page shows running and finished agents only");
+    "the page has the agents views");
+  check(['data-tab="agents"', 'data-tab="plans"', 'data-tab="tickets"', 'id="plans"', 'id="tickets"'].every((x) => pageHtml.includes(x)), "the page has Agents, Plans and Tickets tabs");
+  a = await ask("/api/plans");
+  check(a.status === 200 && JSON.parse(a.body).features.some((f) => f.feature === "feat/engine" && f.tickets.length > 0), "GET /api/plans", a.body.slice(0, 200));
   check((await ask("/api/state", { host: "evil.example" })).status === 403, "other host names are refused (DNS rebinding)");
   check((await ask("/api/state", { method: "POST" })).status === 405, "it is read-only: POST refused");
   check((await ask("/api/report?dir=..&file=x.md")).status === 404 && (await ask("/../hooks/lib.mjs")).status === 404, "no files outside the page and the review reports");

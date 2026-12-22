@@ -476,3 +476,65 @@ export function listAgents(root, { days = 1, projectsDir, cfg = null } = {}) {
   });
   return { sessions: sessions.sort((a, b) => Number(b.active) - Number(a.active) || b.updated.localeCompare(a.updated)) };
 }
+
+// ---------- the plans and tickets tabs ----------
+
+/** A plan file's text: the feature worktree's copy (what agents are working on), else the committed one. */
+function planText(root, cfg, f, rel) {
+  if (!rel) return null;
+  if (f.worktree) {
+    const full = path.join(f.worktree, rel);
+    if (existsSync(full)) return readFileSync(full, "utf8");
+  }
+  return git(["show", `${f.branch ?? cfg.mainBranch}:${rel}`], root);
+}
+
+/** Where a ticket is, in words: not started, being built, in review, passed, on main. */
+function ticketStatus(t) {
+  if (t.merged) return { state: "done", text: "On main" };
+  if (t.review?.passed) return { state: "done", text: "Passed review, waiting to merge" };
+  if (t.review) return { state: "failed", text: "Review found problems; being fixed" };
+  if (t.exists) return { state: "active", text: t.commit ? "Being built" : "Started" };
+  return { state: "todo", text: "Not started" };
+}
+
+/** Where a spec is, in words, and whether it waits for the owner. */
+function specStatus(f, paused) {
+  const s = f.steps;
+  if (s.approval.state === "done") return { state: "done", text: s.approval.detail.startsWith("approved by") ? "Approved by its review (small change)" : "Approved by you" };
+  if (s.approval.state === "owner") return { state: "owner", text: `Waiting for you: type approve ${f.feature}` };
+  if (paused) return { state: "owner", text: `Review stopped after too many failed rounds: type continue ${f.feature} to let it go on` };
+  if (s.specReview.state === "failed") return { state: "failed", text: `Review found problems (${s.specReview.detail}); the planner is fixing them` };
+  if (s.specReview.state === "active") return { state: "active", text: "Written; waiting for its review" };
+  return { state: "active", text: "The planner is writing it" };
+}
+
+/**
+ * The Plans and Tickets tabs: per feature, its spec's text and where it stands, the reviewer's brief
+ * for the current version, the owner's recorded decisions, and every ticket with its text and status.
+ * Features still in progress first, then finished ones by latest activity.
+ */
+export function listPlans(root, cfg, { paused = () => false } = {}) {
+  const features = buildState(root, cfg).features.map((f) => {
+    const brief = f.specReviewDir ? readReport(root, cfg, f.specReviewDir, "spec-review.md") : null;
+    return {
+      feature: f.feature, lane: f.lane, done: f.done, lastActivity: f.lastActivity,
+      spec: {
+        path: f.spec, version: f.blob ? f.blob.slice(0, 8) : null, text: planText(root, cfg, f, f.spec),
+        status: specStatus(f, f.steps.approval.state !== "done" && paused(f.feature)),
+        brief: brief ? brief.replace(/\n*^\s*\**VERDICT:.*$/gim, "").trim() : null,
+        ownerDecisions: f.ownerDecisions || null,
+      },
+      tickets: f.lane === "small" ? [] : f.tickets.filter((t) => t.file).map((t) => {
+        const text = planText(root, cfg, f, t.file);
+        return {
+          nn: t.nn, path: t.file, branch: t.branch, text,
+          title: text?.match(/^#\s+(.+)$/m)?.[1]?.trim() ?? t.slug.replace(/-/g, " "),
+          status: ticketStatus(t),
+        };
+      }),
+      ticketsReview: f.steps.ticketsReview,
+    };
+  });
+  return { features: features.sort((a, b) => Number(a.done) - Number(b.done) || String(b.lastActivity).localeCompare(String(a.lastActivity))) };
+}

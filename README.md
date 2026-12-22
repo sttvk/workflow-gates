@@ -78,8 +78,13 @@ To get the address later, type `dashboard` (or `/workflow-gates:dashboard`) as a
 plugin answers it at once without Claude, so it costs no tokens, and starts the dashboard again
 if it was stopped.
 
-Open it to see which agents are running, how many tokens each has used, and one line on what
-each is doing. It only shows; you still approve in Claude.
+It has three tabs:
+- **Agents:** which agents are running, how many tokens each has used, and one line on what each is doing.
+- **Plans:** each feature's spec, where it stands (in review, waiting for your approval, approved),
+  the reviewer's brief for you, and the decisions you made.
+- **Tickets:** the tickets each spec was split into, each with its full text and how far it has got.
+
+It only shows; you still approve in Claude.
 
 It keeps running in the background, shared by all sessions in the project. Click **Stop
 dashboard** at the top of the page to stop it; it starts again with your next session, or when
