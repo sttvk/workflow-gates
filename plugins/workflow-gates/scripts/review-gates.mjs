@@ -10,9 +10,10 @@
 // review is advice for that decision, nothing applies it.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { planReceipt, reviewDir, logEvent, PLUGIN_ROOT } from "../hooks/lib.mjs";
+import { planReceipt, reviewDir, logEvent, PLUGIN_ROOT, readPlainFileWithMode, existsAt } from "../hooks/lib.mjs";
 import { listFiles, stagingDir, stagedFiles, snapshotStaged } from "./lib/gates.mjs";
 import { runReview } from "./lib/reviewers.mjs";
 import { die, openProject } from "./lib/project.mjs";
@@ -26,10 +27,20 @@ if (pluginAt >= 0) {
   const proposed = path.resolve(process.argv[pluginAt + 1] ?? die("Give the new plugin folder after --plugin."));
   if (!existsSync(path.join(proposed, ".claude-plugin", "plugin.json"))) die(`${proposed} is not a plugin folder (no .claude-plugin/plugin.json).`);
   files = [...new Set([...listFiles(proposed), ...listFiles(PLUGIN_ROOT)])].sort();
-  const h = createHash("sha256");
-  for (const f of files) h.update(f + "\0").update(existsSync(path.join(proposed, f)) ? readFileSync(path.join(proposed, f)) : "<deleted>").update("\0");
-  hash = `plugin-${h.digest("hex")}`;
-  diff = spawnSync("git", ["diff", "--no-index", "--", PLUGIN_ROOT, proposed], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).stdout;
+  // Each entry stands alone (path and its own content hash), so no two different versions share a hash.
+  const listing = files.map((f) => {
+    const full = path.join(proposed, f);
+    const read = readPlainFileWithMode(full);
+    if (read === null && existsAt(full)) die(`${f} in the new plugin folder must be a plain file, not a link or anything else.`);
+    return [f, read ? createHash("sha256").update(read.bytes).digest("hex") : null, read?.executable ?? null];
+  });
+  hash = `plugin-${createHash("sha256").update(JSON.stringify(listing)).digest("hex")}`;
+  const run = spawnSync("git", ["-c", "core.attributesFile=/dev/null", "diff", "--no-index", "--text", "--no-ext-diff", "--no-textconv", "--", PLUGIN_ROOT, proposed], {
+    cwd: os.tmpdir(), encoding: "utf8", maxBuffer: 256 << 20,
+    env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: os.tmpdir() },
+  });
+  if (run.error || (run.status !== 0 && run.status !== 1)) die(`Couldn't show the change in full: ${run.error?.message ?? run.stderr}`);
+  diff = run.stdout;
   what = `a new version of the workflow-gates plugin (installed: ${PLUGIN_ROOT}, proposed: ${proposed})`;
 } else {
   const staging = stagingDir(root, cfg, process.argv);
@@ -48,16 +59,39 @@ if (pluginAt >= 0) {
   }
   hash = snapshot.hash;
   // The diff the reviewer judges: each staged file, as copied into the review's records, against the live one (or new).
+  // Both sides are copied into a fresh folder outside the project and diffed there, with no git config or
+  // attributes, so nothing in the project can change how the diff reads: the reviewer sees the bytes as applied.
   const proposedDir = path.join(reviewDir(root, cfg, `gates-${hash}`), "proposed");
-  diff = snapshot.files.map(({ file, bytes }) => {
-    const copy = path.join(proposedDir, file);
-    mkdirSync(path.dirname(copy), { recursive: true });
-    writeFileSync(copy, bytes);
-    const live = path.join(root, file);
-    const before = existsSync(live) ? live : "/dev/null"; // a new file shows in full
-    const run = spawnSync("git", ["diff", "--no-index", "--text", "--no-ext-diff", "--no-textconv", "--", before, copy], { encoding: "utf8" });
-    return (run.stdout || `(no change: ${file})`).replaceAll(copy, path.join(staging, file));
-  }).join("\n");
+  const sides = mkdtempSync(path.join(os.tmpdir(), "gate-diff-"));
+  try {
+    diff = snapshot.files.map(({ file, bytes, mode }, i) => {
+      const copy = path.join(proposedDir, file);
+      mkdirSync(path.dirname(copy), { recursive: true });
+      writeFileSync(copy, bytes);
+      chmodSync(copy, mode);
+      const after = path.join(sides, `${i}-after`);
+      writeFileSync(after, bytes);
+      chmodSync(after, mode);
+      const live = readPlainFileWithMode(path.join(root, file));
+      if (live === null && existsAt(path.join(root, file))) die(`${file} in the project is not a plain file, so the change to it can't be shown in full.`);
+      let before = "/dev/null"; // a new file shows in full
+      if (live) {
+        before = path.join(sides, `${i}-before`);
+        writeFileSync(before, live.bytes);
+        chmodSync(before, live.executable ? 0o755 : 0o644);
+      }
+      const run = spawnSync("git", ["-c", "core.attributesFile=/dev/null", "diff", "--no-index", "--text", "--no-ext-diff", "--no-textconv", "--", before, after], {
+        cwd: sides, encoding: "utf8", maxBuffer: 256 << 20,
+        env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: os.tmpdir(), GIT_DIR: path.join(sides, "no-repo") },
+      });
+      // Status 0 is no change, 1 is a diff; anything else (or a cut-off output) means the reviewer can't see it all.
+      if (run.error || (run.status !== 0 && run.status !== 1)) die(`Couldn't show the change to ${file} in full: ${run.error?.message ?? run.stderr}`);
+      if (run.status === 0) return `(no change: ${file})`;
+      return run.stdout.replaceAll(after, `b/${file}`).replaceAll(before, `a/${file}`);
+    }).join("\n");
+  } finally {
+    rmSync(sides, { recursive: true, force: true });
+  }
   what = "the project's gate files";
 }
 if (!diff.trim()) die("The proposal is identical to what is live; nothing to review.");

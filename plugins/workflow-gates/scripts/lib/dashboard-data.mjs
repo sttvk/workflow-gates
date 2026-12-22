@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   git, allCheckouts, worktreeOf, featureOf, specPaths, readJson, approvalFile, planReceipt, reviewDir,
-  recordsDir, gitHookProblems, blobOfFile, isSmallChange, revokedFile, PLUGIN_ROOT,
+  recordsDir, gitHookProblems, blobOfFile, isSmallChange, revokedFile, ticketOf, PLUGIN_ROOT,
 } from "../../hooks/lib.mjs";
 import { listFiles, stagedHash } from "./gates.mjs";
 
@@ -355,7 +355,7 @@ export const totalUsage = (...parts) => sumUsage(blank(), ...parts);
 function overview(t, extra) {
   const tools = t.steps.filter((s) => s.kind === "tool");
   return {
-    ...extra, title: t.title, cwd: t.cwd, branch: t.branch, models: t.models, first: t.first, last: t.last,
+    ...extra, title: t.title, cwd: t.cwd, branch: t.branch, models: t.models, first: t.first, last: t.last, places: t.places,
     tokens: Math.round(totalUsage(t.usage).weighted),
     toolCalls: tools.length, errors: tools.filter((s) => s.result?.error).length,
     pending: tools.filter((s) => !s.result).length,
@@ -439,6 +439,36 @@ export function sessionDetail(root, session, agentId, { projectsDir = path.join(
   return null;
 }
 
+/** Which project branch a session worked on, from the places it used; null if none stands out. */
+export function branchFinder(root, cfg, knownFeatures) {
+  const list = git(["worktree", "list", "--porcelain"], root) ?? "";
+  const byPath = [];
+  for (const entry of list.split("\n\n")) {
+    const wt = entry.match(/^worktree (.+)$/m)?.[1];
+    const br = entry.match(/^branch refs\/heads\/(.+)$/m)?.[1];
+    if (wt && br) byPath.push([wt, br]);
+  }
+  const main = byPath[0]?.[0] ?? root;
+  const wtRoot = path.resolve(main, cfg.worktreesDir);
+  const known = (b) => /^[^/]+$/.test(ticketOf(b, cfg) ?? "/") || isSmallChange(b, cfg) || knownFeatures.has(b);
+  return (places) => {
+    const score = new Map();
+    for (const [place, n] of places) {
+      let branch = null;
+      for (const [wt, br] of byPath) if (wt !== main && (place === wt || place.startsWith(`${wt}/`)) && (!branch || wt.length > branch[0].length)) branch = [wt, br];
+      let b = branch?.[1] ?? null;
+      if (!b && place.startsWith(`${wtRoot}/`)) {
+        // A worktree that is gone: its folder name is the branch name, which may contain "/".
+        const parts = place.slice(wtRoot.length + 1).split("/");
+        // Shortest name first: feat/x--02/src/a.ts is the branch feat/x--02, not "feat/x--02/src/a.ts".
+        for (let k = 1; k <= parts.length && !b; k++) if (known(parts.slice(0, k).join("/"))) b = parts.slice(0, k).join("/");
+      }
+      if (b) score.set(b, (score.get(b) ?? 0) + n);
+    }
+    return [...score].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  };
+}
+
 // ---------- the agents page ----------
 
 const firstLine = (text, n = 160) => {
@@ -453,9 +483,14 @@ const latestStep = (x) => {
   return step ? { text: firstLine(shortPaths(`${step.name}: ${step.summary}`)), at: step.at, error: step.error } : null;
 };
 
+/** What a reviewer run checks: "spec", "note", "tickets", "code", or null if unknown. */
+function reviewKind(r) {
+  return r.stage ?? r.script?.match(/^review-plan (spec|note|tickets)$/)?.[1] ?? (r.script === "reviewer" && r.branch ? "code" : null);
+}
+
 /** "the spec of ", "the tickets of ", "the code of " ... for a reviewer's brief. */
 function reviewWhat(r) {
-  const kind = r.stage ?? r.script?.match(/^review-plan (spec|note|tickets)$/)?.[1] ?? (r.script === "reviewer" && r.branch ? "code" : null);
+  const kind = reviewKind(r);
   return kind ? `the ${kind} of ` : "";
 }
 
@@ -465,13 +500,19 @@ function reviewWhat(r) {
  * of its job, its latest step, and whether it is running. Running sessions first.
  */
 export function listAgents(root, { days = 1, projectsDir, cfg = null } = {}) {
+  // The branch each subagent worked on, from the folders and files its tool calls used (as token use counts it).
+  const branchOf = cfg ? branchFinder(root, cfg, new Set()) : () => null;
   const sessions = listSessions(root, { days, projectsDir, cfg }).map((s) => {
     const agents = s.subagents.map((a) => ({
       id: a.agentId, name: agentName(a.type), model: a.models.at(-1) ?? null, tokens: a.tokens,
       brief: firstLine(a.description) || firstLine(a.task) || agentName(a.type), now: latestStep(a), active: a.active, updated: a.updated,
+      workedOn: branchOf(a.places),
     }));
     const r = s.reviewer;
+    const onBranch = s.branch && s.branch !== "HEAD" && s.branch !== cfg?.mainBranch ? s.branch : null;
     return {
+      workedOn: r ? (r.branch ?? null) : onBranch,
+      review: r ? { kind: reviewKind(r), target: r.target ?? null } : null,
       // A reviewer recognised only by its prompt (started by an older plugin version) has no name yet.
       id: s.session, kind: r ? "reviewer" : "session", name: r ? (r.name === "reviewer" ? "AI reviewer" : `${r.name} reviewer`) : "Main session",
       model: s.models.at(-1) ?? null, tokens: s.tokens, branch: s.branch ?? null,
@@ -572,4 +613,124 @@ export function listPlans(root, cfg, { paused = () => false } = {}) {
     };
   });
   return { features: features.sort((a, b) => Number(a.done) - Number(b.done) || String(b.lastActivity).localeCompare(String(a.lastActivity))) };
+}
+
+// ---------- the board ----------
+
+const COLUMNS = [
+  { id: "todo", title: "To do" },
+  { id: "doing", title: "In progress" },
+  { id: "owner", title: "Waiting for you" },
+  { id: "done", title: "Done" },
+];
+const columnOf = { todo: "todo", active: "doing", failed: "doing", owner: "owner", done: "done" };
+const BOARD_DONE_DAYS = 3; // a finished feature stays on the board this long after its last commit
+const LOOSE_DONE_LIMIT = 12; // finished agents not on any task, newest first
+
+/** Where a feature's planning stands: its spec first, then its tickets. */
+function planStatus(f, paused) {
+  if (f.steps.approval.state !== "done") return specStatus(f, paused);
+  if (f.lane === "small") return { state: "done", text: "Approved" };
+  const s = f.steps;
+  if (s.ticketsReview.state === "done") return { state: "done", text: `Approved; ${f.tickets.filter((t) => t.file).length} ticket(s) reviewed` };
+  if (s.ticketsReview.state === "failed") return { state: "failed", text: `Tickets review found problems (${s.ticketsReview.detail}); the planner is fixing them` };
+  if (s.ticketsReview.state === "active") return { state: "active", text: "Tickets written; waiting for their review" };
+  return { state: "active", text: "Approved; the planner is writing the tickets" };
+}
+
+const taskCache = new Map(); // root -> { at, tasks }
+
+/** The board's tasks: each feature's plan and each ticket, with where it stands. */
+function boardTasks(root, cfg, paused) {
+  const cards = new Map();
+  const since = Date.now() - BOARD_DONE_DAYS * 86_400_000;
+  for (const f of buildState(root, cfg).features) {
+    if (f.done && f.lastActivity && new Date(f.lastActivity).getTime() < since) continue;
+    const ref = f.branch ?? cfg.mainBranch;
+    cards.set(`plan:${f.feature}`, {
+      id: `plan:${f.feature}`, kind: "plan", feature: f.feature,
+      title: f.lane === "small" ? "Change note" : "Spec and tickets",
+      status: planStatus(f, f.steps.approval.state !== "done" && paused(f.feature)),
+    });
+    for (const t of f.tickets) {
+      const text = t.file ? committedText(root, ref, t.file) : null;
+      cards.set(`ticket:${t.branch}`, {
+        id: `ticket:${t.branch}`, kind: "ticket", feature: f.feature, nn: t.nn || null,
+        title: f.lane === "small" ? "Build the change" : (text?.match(/^#\s+(.+)$/m)?.[1]?.trim() ?? t.slug.replace(/-/g, " ")),
+        status: ticketStatus(t),
+      });
+    }
+  }
+  return [...cards.values()];
+}
+
+/**
+ * The Agents tab as a board: one card per task (each feature's spec and tickets, and each ticket),
+ * in the column for where it stands, with every agent that worked on it today: the planner, the
+ * implementer, the operator, the reviewers. Agents not on any task (the main session coordinating,
+ * a gate change) get a card of their own. Also returns the sessions, for the list view.
+ */
+export function listBoard(root, cfg, { paused = () => false, projectsDir, days = 1, tasksCacheMs = 0 } = {}) {
+  const { sessions } = listAgents(root, { days, projectsDir, cfg });
+  // Tasks change slowly and cost git calls to read; agents change by the second. The server reuses
+  // the task list for a few seconds (tasksCacheMs), while the agents on it are always fresh.
+  const cached = taskCache.get(root);
+  const tasks = tasksCacheMs && cached && Date.now() - cached.at < tasksCacheMs ? cached.tasks : boardTasks(root, cfg, paused);
+  if (tasksCacheMs && tasks !== cached?.tasks) taskCache.set(root, { at: Date.now(), tasks });
+  const cards = new Map(tasks.map((t) => [t.id, { ...t, agents: [] }]));
+
+  // Which card an agent's work belongs on, or null.
+  const cardFor = (a, review) => {
+    if (review?.kind === "spec" || review?.kind === "note" || review?.kind === "tickets") {
+      return cards.has(`plan:${review.target}`) ? `plan:${review.target}` : null;
+    }
+    const b = a.workedOn;
+    if (!b) return null;
+    // A planner's work is the plan, even on a small change's branch (where the build has the same branch).
+    const order = a.name === "planner" ? [`plan:${b}`, `ticket:${b}`] : [`ticket:${b}`, `plan:${b}`];
+    return order.find((id) => cards.has(id)) ?? (cards.has(`plan:${featureOf(b, cfg)}`) && !ticketOf(b, cfg) ? `plan:${featureOf(b, cfg)}` : null);
+  };
+  const entry = (a, role) => ({ id: a.id, name: a.name, role, model: a.model, tokens: a.tokens, brief: a.brief, now: a.now, active: a.active, updated: a.updated });
+  const loose = [];
+  for (const s of sessions) {
+    const own = entry(s, s.kind);
+    const at = cardFor(s, s.review);
+    if (at) cards.get(at).agents.push(own);
+    for (const a of s.agents) {
+      const id = cardFor(a, null);
+      if (id) cards.get(id).agents.push(entry(a, "subagent"));
+      else loose.push({ ...entry(a, "subagent"), from: s.name });
+    }
+    // The main session itself coordinates: its own card, unless it worked in one task's worktree.
+    if (!at) loose.push(own);
+  }
+
+  const columns = COLUMNS.map((c) => ({ ...c, cards: [] }));
+  const byId = Object.fromEntries(columns.map((c) => [c.id, c]));
+  const byNewest = (a, b) => String(b.updated).localeCompare(String(a.updated));
+  for (const card of cards.values()) {
+    const agents = card.agents.sort((a, b) => Number(b.active) - Number(a.active) || byNewest(a, b));
+    const active = agents.some((a) => a.active);
+    let col = columnOf[card.status.state] ?? "doing";
+    if (col === "todo" && active) col = "doing"; // an agent has started on it
+    byId[col].cards.push({
+      ...card, agents, active,
+      tokens: agents.reduce((n, a) => n + (a.tokens ?? 0), 0),
+      updated: agents.map((a) => a.updated).sort().at(-1) ?? null,
+    });
+  }
+  const looseCard = (a) => ({
+    id: `agent:${a.id}`, kind: "agent", feature: null, title: a.brief,
+    status: { state: a.active ? "active" : "done", text: a.active ? "Running" : "Finished" },
+    agents: [a], active: a.active, tokens: a.tokens ?? 0, updated: a.updated,
+  });
+  byId.doing.cards.push(...loose.filter((a) => a.active).map(looseCard));
+  byId.done.cards.push(...loose.filter((a) => !a.active).sort(byNewest).slice(0, LOOSE_DONE_LIMIT).map(looseCard));
+
+  // Tasks in workflow order (feature, then ticket number); in progress and done, the latest work first.
+  const order = (a, b) => String(a.feature ?? "~").localeCompare(String(b.feature ?? "~")) || (a.kind === "plan" ? -1 : b.kind === "plan" ? 1 : 0) || String(a.nn).localeCompare(String(b.nn));
+  for (const c of columns) {
+    c.cards.sort(c.id === "todo" || c.id === "owner" ? order : (a, b) => Number(b.active) - Number(a.active) || byNewest(a, b) || order(a, b));
+  }
+  return { columns, sessions };
 }

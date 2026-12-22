@@ -551,18 +551,29 @@ export const specPaths = (feature, cfg) => ({
  * link can't stand in for another file's contents and a pipe can't hang the reader.
  */
 export function readPlainFile(full) {
+  return readPlainFileWithMode(full)?.bytes ?? null;
+}
+
+/** As readPlainFile, with whether the file is executable, both from the one open file: { bytes, executable } or null. */
+export function readPlainFileWithMode(full) {
   let st;
   try { st = lstatSync(full); } catch { return null; }
   if (!st.isFile()) return null;
   let fd = null;
   try {
     fd = openSync(full, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-    return fstatSync(fd).isFile() ? readFileSync(fd) : null;
+    const fst = fstatSync(fd);
+    return fst.isFile() ? { bytes: readFileSync(fd), executable: (fst.mode & 0o111) !== 0 } : null;
   } catch {
     return null;
   } finally {
     if (fd !== null) closeSync(fd);
   }
+}
+
+/** Whether something (a file, folder, link or anything else) is at this path. */
+export function existsAt(full) {
+  try { lstatSync(full); return true; } catch { return false; }
 }
 
 /** Git's hash of these exact bytes (no filters), as review-plan records it. */

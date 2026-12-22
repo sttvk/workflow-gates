@@ -25,16 +25,24 @@
     <button type="button" role="tab" id="tab-tickets" data-tab="tickets" aria-controls="view-tickets" aria-selected="false" tabindex="-1">Tickets</button>
   </nav>
 
-  <main class="board" id="view-agents" role="tabpanel" aria-labelledby="tab-agents">
-    <section aria-labelledby="running-h">
-      <h2 id="running-h">Running now</h2>
-      <div id="running"></div>
-    </section>
+  <main class="board wide" id="view-agents" role="tabpanel" aria-labelledby="tab-agents">
+    <p class="note quiet">Every task, where it stands, and which agents worked on it today: the planner, the
+      implementer, the operator and each reviewer. Work that isn't on one task has a card of its own.</p>
+    <div id="kanban" class="kanban"></div>
 
-    <section aria-labelledby="done-h">
-      <h2 id="done-h">Finished today</h2>
-      <div id="done"></div>
-    </section>
+    <details class="fold all-agents">
+      <summary>Every agent today, as a list</summary>
+      <div>
+        <section aria-labelledby="running-h">
+          <h2 id="running-h">Running now</h2>
+          <div id="running"></div>
+        </section>
+        <section aria-labelledby="done-h">
+          <h2 id="done-h">Finished today</h2>
+          <div id="done"></div>
+        </section>
+      </div>
+    </details>
 
     <p class="note quiet">Tokens are weighted: each counted at its price relative to a fresh input token
       (cache reads 0.1×, cache writes 1.25–2×, output 5×).</p>

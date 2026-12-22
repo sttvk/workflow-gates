@@ -365,6 +365,15 @@ stop your dashboard. A program on your machine could stop it, which only closes 
 **What it is:**
 - Serves `http://127.0.0.1:<port>/`, GET only, to requests addressed to `127.0.0.1` or `localhost`.
   It refreshes every 3 seconds.
+- **Agents tab, the board:** four columns: To do, In progress, Waiting for you, Done. One card per
+  task: each feature's spec and tickets, and each ticket, in the column for where it stands (a task
+  an agent has started moves to In progress). On each card, every agent that worked on it in the
+  past 24 hours: running ones in full, finished ones folded into one line ("7 planner, 4 operator,
+  spec reviewer"), and the card's total tokens. An agent is put on a task by what it worked on:
+  a reviewer by what the review scripts logged; a subagent by the worktree its files and commands
+  used (the same rule token use counts by); a session started in a ticket's worktree by its branch.
+  Anything else (the main session coordinating, a quick look around) gets a card of its own. Below
+  the board, the same agents as a list:
 - **Running now:** every agent working in the project: your Claude Code sessions, their subagents
   (planner, implementer, operator…) under them, and headless reviewers. For each: its model, the
   tokens it has used so far, a one-line brief of its job (the subagent's task, the reviewer's target,
@@ -464,7 +473,9 @@ In your own terminal, rarely, and say why in the commit message:
   `.claude/settings.json` (setup merges it in).
 - **Plain files only where it matters.** A spec, and every staged gate file, must be a plain file:
   the spec review and the gate review refuse a link or special file, and apply writes exactly the
-  bytes that were reviewed. Other checks (static checks on source files, the tests-passed record)
+  bytes that were reviewed, with the executable bit the reviewer saw. The gate reviewer's diff is
+  made outside the project with git's config and attributes turned off, so nothing in the project
+  can change how it reads; a diff that fails or is too long stops the review. Other checks (static checks on source files, the tests-passed record)
   still read the working folder as it is; a special file there can only stall that agent's own run.
 - **Reviewers read text an agent wrote.** A spec or ticket could carry wording aimed at the
   reviewer. The reviewers are told to judge it, not follow it, and you approve after reading the

@@ -11,8 +11,8 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { allCheckouts, featureOf, ticketOf, isSmallChange, readJson, git } from "../../hooks/lib.mjs";
-import { readTranscript, transcriptFolder, reviewerRuns, totalUsage, sumUsage, WEIGHTS } from "./dashboard-data.mjs";
+import { allCheckouts, featureOf, ticketOf, readJson } from "../../hooks/lib.mjs";
+import { readTranscript, transcriptFolder, reviewerRuns, totalUsage, sumUsage, WEIGHTS, branchFinder } from "./dashboard-data.mjs";
 
 const AGENT_STAGES = { planner: "Planning", implementer: "Building", operator: "Operating", "gate-engineer": "Gate changes" };
 
@@ -33,36 +33,6 @@ function folders(root, cfg, projectsDir) {
     for (const f of readdirSync(projectsDir)) if (f.startsWith(`${path.basename(wtRoot)}-`)) out.add(path.join(projectsDir, f));
   }
   return [...out].filter((f) => existsSync(f));
-}
-
-/** Which project branch a session worked on, from the places it used; null if none stands out. */
-function branchFinder(root, cfg, knownFeatures) {
-  const list = git(["worktree", "list", "--porcelain"], root) ?? "";
-  const byPath = [];
-  for (const entry of list.split("\n\n")) {
-    const wt = entry.match(/^worktree (.+)$/m)?.[1];
-    const br = entry.match(/^branch refs\/heads\/(.+)$/m)?.[1];
-    if (wt && br) byPath.push([wt, br]);
-  }
-  const main = byPath[0]?.[0] ?? root;
-  const wtRoot = path.resolve(main, cfg.worktreesDir);
-  const known = (b) => /^[^/]+$/.test(ticketOf(b, cfg) ?? "/") || isSmallChange(b, cfg) || knownFeatures.has(b);
-  return (places) => {
-    const score = new Map();
-    for (const [place, n] of places) {
-      let branch = null;
-      for (const [wt, br] of byPath) if (wt !== main && (place === wt || place.startsWith(`${wt}/`)) && (!branch || wt.length > branch[0].length)) branch = [wt, br];
-      let b = branch?.[1] ?? null;
-      if (!b && place.startsWith(`${wtRoot}/`)) {
-        // A worktree that is gone: its folder name is the branch name, which may contain "/".
-        const parts = place.slice(wtRoot.length + 1).split("/");
-        // Shortest name first: feat/x--02/src/a.ts is the branch feat/x--02, not "feat/x--02/src/a.ts".
-        for (let k = 1; k <= parts.length && !b; k++) if (known(parts.slice(0, k).join("/"))) b = parts.slice(0, k).join("/");
-      }
-      if (b) score.set(b, (score.get(b) ?? 0) + n);
-    }
-    return [...score].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-  };
 }
 
 /**

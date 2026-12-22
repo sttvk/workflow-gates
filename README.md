@@ -79,7 +79,7 @@ plugin answers it at once without Claude, so it costs no tokens, and starts the 
 if it was stopped.
 
 It has three tabs:
-- **Agents:** which agents are running, how many tokens each has used, and one line on what each is doing.
+- **Agents:** a board of every task (each spec, each ticket) in To do, In progress, Waiting for you or Done, with the agents that worked on it, the tokens each used and one line on what each did.
 - **Plans:** each feature's spec, where it stands (in review, waiting for your approval, approved),
   the reviewer's brief for you, and the decisions you made.
 - **Tickets:** the tickets each spec was split into, each with its full text and how far it has got.

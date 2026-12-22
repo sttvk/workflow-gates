@@ -17,12 +17,12 @@
 // text go into their prompts, read once (the spec's bytes are hashed; the tickets come from the
 // committed tree by its hash). Nothing is copied to disk, and later worktree edits change nothing.
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   git, currentBranch, reviewDir, featureOf, specPaths, blobOfFile, approvalFile, planReceipt, readJson, scriptCmd, logEvent, isSmallChange,
-  specRoundsFile, readPlainFile, hashBytes,
+  specRoundsFile, readPlainFile, hashBytes, existsAt,
 } from "../hooks/lib.mjs";
 import { checkSpecSections } from "./lib/static-checks.mjs";
 import { fill, runReview } from "./lib/reviewers.mjs";
@@ -158,7 +158,10 @@ const lead = {
     VERDICT.replace("<BLOCKING>", "<number of [blocking] items>"),
   ].join("\n\n"),
 };
-const docsKey = [specPathsDocs()].flat().map((d) => `${d}=${blobOfFile(root, d) ?? "-"}`);
+// A doc that exists but isn't a plain file (a link, say) can't be pinned to its content, so the design
+// passes never carry over while it is there: a random value makes this review's key unique.
+const docsKey = [specPathsDocs()].flat().map((d) =>
+  `${d}=${blobOfFile(root, d) ?? (existsAt(path.join(root, d)) ? `unpinned-${randomUUID()}` : "-")}`);
 const design = featureSpec ? cfg.review.specReviewers.filter((d) => !(sr.skipAdvisory && d.advisory)).map((d) => {
   const model = sr.designModel ?? d.model;
   const parts = [

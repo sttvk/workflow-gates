@@ -489,6 +489,27 @@ if (win) {
   check(/haven't been reviewed/.test(err), "apply refuses an unreviewed change");
   r = run(R, "review-gates");
   check(r.status === 0 && r.stdout.includes("No check gets weaker"), "gate review passes", r.stderr + r.stdout.slice(-300));
+  {
+    // Different sets of staged files never share a hash: not by splitting one file's bytes across
+    // two, and not by a different executable bit.
+    const { stagedHash } = await import(p(PLUGIN, "scripts", "lib", "gates.mjs"));
+    const A = p(TMP, "stage-a"), B = p(TMP, "stage-b");
+    write(p(A, ".mcp.json"), "Y\0CLAUDE.md\0X");
+    write(p(B, ".mcp.json"), "Y");
+    write(p(B, "CLAUDE.md"), "X");
+    check(stagedHash(A, [".mcp.json"]) !== stagedHash(B, [".mcp.json", "CLAUDE.md"]), "staged hash: one file can't pass for two");
+    const before = stagedHash(B, [".mcp.json", "CLAUDE.md"]);
+    chmodSync(p(B, "CLAUDE.md"), 0o755);
+    check(stagedHash(B, [".mcp.json", "CLAUDE.md"]) !== before, "staged hash: the executable bit is part of what was reviewed");
+    // The project's git attributes can't hide the change from the reviewer (here, by marking it binary).
+    write(staged, JSON.stringify({ ...fixtureCfg, projectDocs: ["PRD.md", "DESIGN.md", "ATTR-MARKER.md"] }, null, 2));
+    write(p(R, ".gitattributes"), "* -diff\n");
+    const ar = run(R, "review-gates");
+    const lastPrompt = readFileSync(p(TMP, "claude-prompts.jsonl"), "utf8").trim().split("\n").pop();
+    check(ar.status === 0 && lastPrompt.includes("ATTR-MARKER") && !/Binary files/.test(lastPrompt), "gate review shows the change in full whatever the project's git attributes say", lastPrompt.slice(0, 300));
+    rmSync(p(R, ".gitattributes"));
+    write(staged, JSON.stringify({ ...fixtureCfg, projectDocs: ["PRD.md", "DESIGN.md"] }, null, 2));
+  }
   write(p(R, "gate-staging", "src", "x.ts"), "x");
   check(run(R, "review-gates").status === 1, "gate review refuses non-gate files in staging");
   rmSync(p(R, "gate-staging", "src"), { recursive: true });
@@ -728,10 +749,13 @@ if (!base) {
   check((await ask("/api/events")).status === 200 && (await ask("/api/sessions")).status === 200, "GET events and sessions");
   a = await ask("/api/agents");
   check(a.status === 200 && Array.isArray(JSON.parse(a.body).sessions), "GET /api/agents", a.body.slice(0, 200));
+  a = await ask("/api/board");
+  check(a.status === 200 && JSON.parse(a.body).columns?.length === 4 && Array.isArray(JSON.parse(a.body).sessions), "GET /api/board", a.body.slice(0, 200));
   const pageHtml = (await ask("/")).body;
   check(pageHtml.includes('id="running"') && pageHtml.includes('id="done"') && !pageHtml.includes('id="features"') && !pageHtml.includes('id="events"'),
     "the page has the agents views");
   check(['data-tab="agents"', 'data-tab="plans"', 'data-tab="tickets"', 'id="plans"', 'id="tickets"'].every((x) => pageHtml.includes(x)), "the page has Agents, Plans and Tickets tabs");
+  check(pageHtml.includes('id="kanban"'), "the Agents tab has the board");
   a = await ask("/api/plans");
   check(a.status === 200 && JSON.parse(a.body).features.some((f) => f.feature === "feat/engine" && f.tickets.length > 0), "GET /api/plans", a.body.slice(0, 200));
   check((await ask("/api/state", { host: "evil.example" })).status === 403, "other host names are refused (DNS rebinding)");
@@ -928,6 +952,42 @@ if (win) {
   check(ag.running?.name === "AI reviewer", "dashboard: a reviewer with no name yet shows as \"AI reviewer\"", ag.running?.name);
   const stM = dash.buildState(R, lib.loadConfig(R));
   check(stM.features.find((f) => f.feature === "feat/api")?.tickets.find((t) => t.nn === "01")?.review?.reviewers?.length === 5, "dashboard: each ticket review lists its reviewers");
+
+  // The board: each task in the column for where it stands, with the agents that worked on it.
+  {
+    const mline = (o) => JSON.stringify({ timestamp: new Date().toISOString(), cwd: R, gitBranch: "main", entrypoint: "cli", sessionId: "boss", ...o });
+    write(p(dash.transcriptFolder(PJ, R), "boss.jsonl"), [
+      JSON.stringify({ type: "ai-title", aiTitle: "Run the feature" }),
+      mline({ type: "user", message: { content: "build feat/api" } }),
+    ].join("\n"));
+    const bsub = p(dash.transcriptFolder(PJ, R), "boss", "subagents");
+    write(p(bsub, "agent-imp.jsonl"), [
+      mline({ type: "user", isSidechain: true, agentId: "imp", message: { content: "You implement ticket 01." } }),
+      mline({ type: "assistant", isSidechain: true, agentId: "imp", message: { model: "claude-sonnet-5-5", content: [
+        { type: "tool_use", id: "w1", name: "Write", input: { file_path: p(TA1, "src", "a.ts") } },
+        { type: "tool_use", id: "w2", name: "Bash", input: { command: `cd ${TA1} && npm test` } }] } }),
+    ].join("\n"));
+    write(p(bsub, "agent-imp.meta.json"), JSON.stringify({ agentType: "workflow-gates:implementer", description: "Build ticket 01", finished: true }));
+    write(p(bsub, "agent-ex.jsonl"), mline({ type: "user", isSidechain: true, agentId: "ex", message: { content: "Look around." } }));
+    write(p(bsub, "agent-ex.meta.json"), JSON.stringify({ agentType: "Explore", description: "Look around the code", finished: true }));
+    const board = dash.listBoard(R, lib.loadConfig(R), { projectsDir: PJ, days: 3650 });
+    const all = board.columns.flatMap((c) => c.cards.map((k) => ({ ...k, col: c.id })));
+    const t1 = all.find((k) => k.id === "ticket:feat/api--01");
+    const t2 = all.find((k) => k.id === "ticket:feat/api--02");
+    check(board.columns.map((c) => c.title).join() === "To do,In progress,Waiting for you,Done", "board: four columns, in order");
+    check(t1?.col === "done" && t2?.col === "doing" && /being fixed/.test(t2.status.text), "board: a ticket on main is done; one whose review failed is in progress",
+      JSON.stringify([t1?.col, t2?.col, t2?.status]));
+    check(t1?.agents.some((a) => a.name === "implementer" && a.brief === "Build ticket 01") && t1.agents.some((a) => a.name === "security reviewer"),
+      "board: the implementer and the reviewers are on their ticket's card", JSON.stringify(t1?.agents.map((a) => a.name)));
+    check(t1?.tokens === t1?.agents.reduce((n, a) => n + a.tokens, 0), "board: a card's tokens are its agents' tokens");
+    check(all.some((k) => k.kind === "agent" && k.agents[0].name === "Main session" && k.title === "Run the feature") &&
+      all.some((k) => k.kind === "agent" && k.agents[0].name === "Explore" && k.agents[0].from === "Main session"),
+      "board: the main session and work not on any task get cards of their own", JSON.stringify(all.filter((k) => k.kind === "agent").map((k) => k.title)));
+    check(!all.some((k) => k.kind === "agent" && k.agents[0].name === "implementer"), "board: an agent on a task isn't also shown on its own");
+    check(all.filter((k) => k.col === "done").every((k) => k.status.state === "done"), "board: everything in Done is done");
+    const plan = all.find((k) => k.id === "plan:feat/api");
+    check(plan?.col === "done" && /ticket\(s\) reviewed/.test(plan.status.text), "board: an approved spec with reviewed tickets is done", JSON.stringify(plan?.status));
+  }
 
   // Token use: counted once per message, weighted by price, put on the right stage, feature and ticket.
   const usageMod = await import(p(PLUGIN, "scripts", "lib", "usage.mjs"));
@@ -1255,6 +1315,21 @@ if (win) {
   review(f5c);
   put(f5c, SPEC + "fixed\0\n");
   check(review(f5c).ran.length === 4, "a spec that looks binary to git runs every reviewer again");
+
+  // Security: a project doc that is a link can't be pinned to its content, so no pass carries over.
+  if (!win) {
+    const f5d = feature(SPEC + "D2BAD\n");
+    const docTarget = p(TMP, "linked-claude.md");
+    write(docTarget, readFileSync(p(f5d.dir, "CLAUDE.md"), "utf8"));
+    rmSync(p(f5d.dir, "CLAUDE.md"));
+    symlinkSync(docTarget, p(f5d.dir, "CLAUDE.md"));
+    review(f5d);
+    put(f5d, SPEC + "fixed\n");
+    write(docTarget, "the rules changed behind the link\n");
+    check(review(f5d).ran.length === 4, "a project doc that is a link: every reviewer runs again");
+    rmSync(p(f5d.dir, "CLAUDE.md"));
+    git(f5d.dir, "checkout", "--", "CLAUDE.md");
+  }
 
   // Security: going back to a version that passed doesn't clear the failed rounds.
   useCfg({ maxRounds: 2 });

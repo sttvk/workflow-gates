@@ -1,5 +1,6 @@
-// Workflow gates dashboard. Three tabs: Agents (which are running, the tokens each has used, and a
-// one-line brief of what each is doing), Plans (each feature's spec and where it stands) and Tickets.
+// Workflow gates dashboard. Three tabs: Agents (a board of every task by where it stands, with the
+// agents that worked on each: tokens and a one-line brief of what each did), Plans (each feature's spec
+// and where it stands) and Tickets.
 // It polls the local server and draws what it gets. Everything from the server goes into the page as
 // text nodes, never as HTML: transcripts, specs and tickets are text agents wrote.
 
@@ -37,7 +38,8 @@ function ago(iso) {
   if (sec < 10) return "just now";
   if (sec < 60) return `${Math.round(sec)} s ago`;
   if (sec < 3600) return `${Math.round(sec / 60)} min ago`;
-  return `${Math.round(sec / 3600)} h ago`;
+  if (sec < 48 * 3600) return `${Math.round(sec / 3600)} h ago`;
+  return `${Math.round(sec / 86400)} days ago`;
 }
 
 /** One agent: lamp, name and model, tokens; its brief; its latest step. */
@@ -201,11 +203,63 @@ function render({ sessions }) {
   $("#done").replaceChildren(...(done.length ? done.map((a) => row(a)) : [h("p", { class: "empty", text: "Nothing yet today." })]));
 }
 
+// ---------- the board ----------
+
+const ROLE = { reviewer: "reviewer", session: "session" };
+
+/** One agent on a card: lamp, name, model, tokens; what it did; while running, its latest step. */
+function who(a, { brief = true } = {}) {
+  return h("div", { class: "who", "data-active": String(a.active) },
+    h("div", { class: "who-head" },
+      h("span", { class: "lamp", "data-state": a.active ? "on" : "off", "aria-hidden": "true" }),
+      h("strong", { text: a.name }),
+      a.model ? h("span", { class: "model", text: shortModel(a.model) }) : null,
+      h("span", { class: "tokens", text: tokens(a.tokens) })),
+    brief && (a.role !== ROLE.reviewer || !a.active) ? h("p", { text: a.brief }) : null,
+    a.active && a.now ? h("p", { class: `now${a.now.error ? " error" : ""}` }, h("span", { class: "mono", text: a.now.text }), ` · ${ago(a.now.at)}`)
+      : h("p", { class: "now", text: a.active ? "starting" : `finished ${ago(a.updated)}` }));
+}
+
+/** "7 planner, 4 operator, spec reviewer" for a folded list of finished agents. */
+function tally(agents) {
+  const n = new Map();
+  for (const a of agents) n.set(a.name, (n.get(a.name) ?? 0) + 1);
+  return [...n].map(([name, k]) => (k > 1 ? `${k} ${name}` : name)).join(", ");
+}
+
+const SHOW_FINISHED = 3; // more finished agents than this fold into one line
+
+function card(c, col) {
+  const running = c.agents.filter((a) => a.active);
+  const finished = c.agents.filter((a) => !a.active);
+  const where = c.kind === "agent" ? (c.agents[0]?.from ? `for the ${c.agents[0].from.toLowerCase()}` : "not on a task")
+    : c.kind === "plan" ? c.feature : `${c.feature}${c.nn && !c.title.startsWith(c.nn) ? ` · ${c.nn}` : ""}`;
+  return h("article", { class: "card", "data-col": col, "data-active": String(c.active) },
+    h("p", { class: "card-where", text: where }),
+    h("h3", {}, inline(c.kind === "agent" ? c.agents[0]?.name === "Main session" ? `Main session: ${c.title}` : c.title : c.title)),
+    c.kind === "agent" ? null : pill(c.status),
+    c.agents.length && c.kind !== "agent" ? h("p", { class: "card-foot" },
+      h("span", { class: "tokens", text: `${tokens(c.tokens)} tokens` }),
+      h("span", { text: `${c.agents.length} agent${c.agents.length === 1 ? "" : "s"}${running.length ? `, ${running.length} running` : ""}` })) : null,
+    c.kind === "agent" ? who(c.agents[0], { brief: false }) : [
+      ...running.map(who),
+      ...(finished.length <= SHOW_FINISHED ? finished.map(who)
+        : [fold(`card:${c.id}`, `Done earlier: ${tally(finished)}`, h("div", {}, ...finished.map(who)))]),
+    ]);
+}
+
+function renderBoard({ columns }) {
+  $("#kanban").replaceChildren(...columns.map((col) => h("section", { class: "column", "data-col": col.id, "aria-label": col.title },
+    h("h2", {}, col.title, h("span", { class: "count", text: String(col.cards.length) })),
+    ...(col.cards.length ? col.cards.map((c) => card(c, col.id)) : [h("p", { class: "empty small", text: "Nothing here." })]))));
+}
+
 async function refresh() {
   try {
-    const r = await fetch("/api/agents", { cache: "no-store" });
+    const r = await fetch("/api/board", { cache: "no-store" });
     const body = await r.json();
     if (!r.ok) throw new Error(body.error ?? r.statusText);
+    renderBoard(body);
     render(body);
     lastOk = Date.now();
     tickLive();

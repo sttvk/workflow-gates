@@ -4,9 +4,9 @@
 // e.g. gate-staging/.claude/workflow.json replaces .claude/workflow.json.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { git, currentBranch, isGateFile, planReceipt, readJson, readPlainFile, recordsDir, reviewDir } from "../../hooks/lib.mjs";
+import { git, currentBranch, isGateFile, planReceipt, readJson, readPlainFileWithMode, recordsDir, reviewDir } from "../../hooks/lib.mjs";
 
 /** --staging <dir> from the arguments, else <root>/<stagingDir>. */
 export function stagingDir(root, cfg, argv) {
@@ -44,14 +44,15 @@ export function stagedFiles(staging, cfg) {
  * link would be reviewed as a link but applied as whatever it points to. Throws otherwise.
  */
 export function snapshotStaged(staging, files) {
-  const h = createHash("sha256");
   const out = files.map((f) => {
-    const bytes = readPlainFile(path.join(staging, f));
-    if (bytes === null) throw new Error(`${f} in the staging folder must be a plain file, not a link or anything else.`);
-    h.update(f + "\0").update(bytes).update("\0");
-    return { file: f, bytes, mode: lstatSync(path.join(staging, f)).mode & 0o777 };
+    const read = readPlainFileWithMode(path.join(staging, f));
+    if (read === null) throw new Error(`${f} in the staging folder must be a plain file, not a link or anything else.`);
+    // Only two modes, as git has: 755 if executable, else 644. The reviewer sees which in its diff.
+    return { file: f, bytes: read.bytes, mode: read.executable ? 0o755 : 0o644 };
   });
-  return { files: out, hash: h.digest("hex") };
+  // Each entry stands alone (path, its own content hash, mode), so no two different sets of files share a hash.
+  const listing = out.map(({ file, bytes, mode }) => [file, createHash("sha256").update(bytes).digest("hex"), mode.toString(8)]);
+  return { files: out, hash: createHash("sha256").update(JSON.stringify(listing)).digest("hex") };
 }
 
 /** One hash for the exact staged change: every path and its contents. Throws as snapshotStaged does. */
@@ -70,7 +71,8 @@ export function applyGates(root, cfg, staging, { acceptWeakening = false, commit
   const hash = snapshot.hash;
 
   const review = readJson(planReceipt(root, cfg, "gates", hash));
-  if (!review) throw new Error("These staged files haven't been reviewed (or changed since). Ask Claude to run review-gates.mjs.");
+  const sameFiles = JSON.stringify(review?.files ?? null) === JSON.stringify(files);
+  if (!review || !sameFiles) throw new Error("These staged files haven't been reviewed (or changed since). Ask Claude to run review-gates.mjs.");
   if (review.weakens > 0 && !acceptWeakening) {
     throw new Error(`The gate reviewer found ${review.weakens} change(s) that weaken a check. ` +
       `Read ${path.join(reviewDir(root, cfg, `gates-${hash}`), "gates-review.md")}, and if you agree, rerun with --accept-weakening.`);

@@ -62,7 +62,40 @@ button { font: inherit; color: inherit; }
 /* ---------- agents ---------- */
 
 .board { max-width: 960px; margin: 0 auto; padding: 1.5rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2rem; }
+.board.wide { max-width: 1320px; gap: 1rem; }
 .board h2 { margin-bottom: 0.75rem; }
+
+/* ---------- the board: one column per state, one card per task ---------- */
+
+.kanban { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.75rem; align-items: start; }
+@media (max-width: 1000px) { .kanban { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) { .kanban { grid-template-columns: minmax(0, 1fr); } }
+.column { min-width: 0; background: var(--panel-deep); border-top: 6px solid var(--track-off); padding: 0.5rem; display: grid; gap: 0.5rem; }
+.column[data-col="doing"] { border-top-color: var(--lamp-green); }
+.column[data-col="owner"] { border-top-color: var(--lamp-amber); }
+.column[data-col="done"] { border-top-color: var(--ink); }
+.column h2 { font-family: var(--din-tight); font-size: var(--s1); margin: 0; display: flex; gap: 0.5rem; align-items: baseline; }
+.column h2 .count { color: var(--ink-soft); font-size: var(--s0); }
+.card { min-width: 0; background: var(--paper); border: 2px solid var(--ink); padding: 0.6rem 0.75rem; display: grid; gap: 0.35rem; }
+.card[data-col="done"] { border-color: var(--track-off); }
+.card[data-col="todo"] { border-style: dashed; border-color: var(--track-off); }
+.card[data-active="true"] { border-left-width: 6px; border-left-color: var(--lamp-green); }
+.card[data-col="owner"] { border-color: var(--lamp-amber); }
+.card-where { font-family: var(--mono); font-size: 0.75rem; color: var(--ink-soft); overflow-wrap: anywhere; }
+.card h3 { font-size: var(--s0); line-height: 1.3; overflow-wrap: anywhere; }
+.card .pill { justify-self: start; }
+.card-foot { display: flex; gap: 0.5rem; align-items: baseline; flex-wrap: wrap; font-size: var(--s-1); color: var(--ink-soft); }
+.card-foot .tokens { font-size: var(--s0); }
+.who { display: grid; gap: 0.1rem; padding-top: 0.35rem; border-top: 1px solid var(--track-off); min-width: 0; }
+.who-head { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+.who-head strong { font-size: var(--s-1); text-transform: uppercase; letter-spacing: 0.04em; }
+.who-head .tokens { font-size: var(--s-1); font-family: var(--din); }
+.who .lamp { width: 9px; height: 9px; }
+.who p { font-size: var(--s-1); overflow-wrap: anywhere; }
+.card .fold > summary { font-size: var(--s-1); padding: 0.35rem 0.5rem; }
+.card .fold > :not(summary) { padding: 0.35rem 0.5rem; display: grid; gap: 0.35rem; }
+.all-agents > div { display: grid; gap: 1.5rem; }
+.empty.small { padding: 0.25rem 0; font-size: var(--s-1); }
 .group { display: grid; gap: 0.5rem; margin-bottom: 1rem; }
 .agent { min-width: 0; background: var(--paper); border: 2px solid var(--ink); padding: 0.75rem 1rem; display: grid; gap: 0.25rem; }
 .agent.child { margin-left: 1.75rem; border-left-width: 6px; }
@@ -86,7 +119,7 @@ button { font: inherit; color: inherit; }
 
 /* ---------- tabs ---------- */
 
-.tabs { display: flex; gap: 0.25rem; padding: 0 1.5rem; border-bottom: 2px solid var(--ink); max-width: 960px; margin: 0 auto; }
+.tabs { display: flex; gap: 0.25rem; padding: 0 1.5rem; border-bottom: 2px solid var(--ink); max-width: 1320px; margin: 0 auto; }
 .tabs button {
   background: none; border: 2px solid transparent; border-bottom: none; padding: 0.5rem 1rem; cursor: pointer;
   font-family: var(--din-tight); font-size: var(--s1); color: var(--ink-soft); margin-bottom: -2px;
