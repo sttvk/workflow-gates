@@ -913,10 +913,10 @@ if (insideClaude) {
 
 section("M. reviewers");
 const names = lib.DEFAULTS.review.reviewers.map((r) => r.name);
-check(names.join(",") === "correctness,security,architecture,clean-code,performance" &&
-  lib.DEFAULTS.review.reviewers.filter((r) => r.advisory).map((r) => r.name).join() === "performance", "five default code reviewers; performance is advice only");
+check(names.join(",") === "correctness,security,design" &&
+  !lib.DEFAULTS.review.reviewers.some((r) => r.advisory), "three default code reviewers, all of them blocking");
 const srM = JSON.parse(runHook("session-rules", { cwd: R }, { project: R }).stdout).hookSpecificOutput.additionalContext;
-check(srM.includes("performance (sonnet, advice only)") && srM.includes("security (opus)"), "the rules name the reviewers and their models");
+check(srM.includes("design (sonnet)") && srM.includes("security (opus)"), "the rules name the reviewers and their models");
 runHook("pre-tool-gate", bash("git diff main...HEAD"), { project: R, env: { WORKFLOW_REVIEWER: "1", WORKFLOW_REVIEWER_NAME: "security" } });
 check(dash.readEvents(R, lib.loadConfig(R)).at(-1)?.reviewer === "security", "a reviewer's tool calls are logged under its name");
 if (win) {
@@ -932,7 +932,7 @@ if (win) {
   check(rec?.reviewers?.map((r) => r.name).join(",") === names.join(",") && rec.reviewers.every((r) => r.sessionId && r.report === `${r.name}-review.md`),
     "the receipt records each reviewer's session and report", JSON.stringify(rec?.reviewers));
   const evs = dash.readEvents(R, lib.loadConfig(R), { days: 30, limit: Infinity });
-  check(evs.some((e) => e.script === "reviewer" && e.reviewer === "architecture" && e.target === "feat/api--01" && e.session === rec.reviewers[2].sessionId),
+  check(evs.some((e) => e.script === "reviewer" && e.reviewer === "design" && e.target === "feat/api--01" && e.session === rec.reviewers[2].sessionId),
     "each reviewer's verdict is logged with its session");
   check(evs.some((e) => e.script === "review-plan spec" && e.reviewer === "spec" && e.session), "spec reviews record their reviewer's session");
 
@@ -948,7 +948,7 @@ if (win) {
   write(p(dash.transcriptFolder(PJ, TA1), "worker.jsonl"), JSON.stringify({ type: "user", entrypoint: "cli", cwd: TA1, message: { content: "build it" } }));
   const ss = dash.listSessions(R, { projectsDir: PJ, days: 3650, cfg: lib.loadConfig(R) });
   const bySid = Object.fromEntries(ss.map((x) => [x.session, x]));
-  check(bySid[archSid]?.reviewer?.name === "architecture" && bySid[archSid].reviewer.decision === "pass", "dashboard: a reviewer session is named from the event log");
+  check(bySid[archSid]?.reviewer?.name === "design" && bySid[archSid].reviewer.decision === "pass", "dashboard: a reviewer session is named from the event log");
   check(bySid.running?.reviewer?.name === "reviewer" && bySid.worker?.reviewer === null, "dashboard: a running reviewer is recognised by its prompt; a working session isn't a reviewer");
   // Reviewers are logged as they start, so a running one is named before it finishes.
   check(evs.some((e) => e.kind === "review-start" && e.reviewer === "security" && e.session && e.target === "feat/api--01") &&
@@ -959,7 +959,7 @@ if (win) {
   check(ag.startsid?.name === "security reviewer" && ag.startsid.brief === "Reviewing the code of feat/api--01", "dashboard: a running reviewer shows its name and job", JSON.stringify(ag.startsid));
   check(ag.running?.name === "AI reviewer", "dashboard: a reviewer with no name yet shows as \"AI reviewer\"", ag.running?.name);
   const stM = dash.buildState(R, lib.loadConfig(R));
-  check(stM.features.find((f) => f.feature === "feat/api")?.tickets.find((t) => t.nn === "01")?.review?.reviewers?.length === 5, "dashboard: each ticket review lists its reviewers");
+  check(stM.features.find((f) => f.feature === "feat/api")?.tickets.find((t) => t.nn === "01")?.review?.reviewers?.length === 3, "dashboard: each ticket review lists its reviewers");
 
   // The board: each task in the column for where it stands, with the agents that worked on it.
   {
@@ -1030,7 +1030,7 @@ if (win) {
   const apiUse = use.features.find((f) => f.feature === "feat/api");
   check(apiUse?.weighted === 550 && apiUse.tickets["01"] === 550, "token use: a subagent's and a reviewer's tokens go to the ticket they worked on", JSON.stringify(use.features));
   check(use.features.find((f) => f.feature === "feat/gone")?.tickets["02"] === 4, "token use: a deleted worktree's ticket is still found from its path");
-  check(use.reviewers.some((r) => r.name === "architecture" && r.stage === "Code reviews" && r.runs === 1 && r.weighted === 50), "token use: per reviewer, with its runs", JSON.stringify(use.reviewers));
+  check(use.reviewers.some((r) => r.name === "design" && r.stage === "Code reviews" && r.runs === 1 && r.weighted === 50), "token use: per reviewer, with its runs", JSON.stringify(use.reviewers));
   check(use.unassigned === 410 && use.bySubagent.impl === 500 && use.bySession.orch === 914, "token use: coordination stays off features; sessions include their subagents");
   check(dash.listSessions(R, { projectsDir: PU, days: 3650, cfg: cfgU }).find((x) => x.session === "orch")?.tokens === 410, "dashboard: each session row shows its own tokens");
 
@@ -1121,7 +1121,7 @@ if (win) {
   check(fr.status === 0 && callCount() - n0 === 3, "fixRounds.maxLines 0 reruns every reviewer", fr.stdout.slice(-300));
   writeFileSync(cfgFile, JSON.stringify(baseCfg, null, 2));
 }
-check(/\*\*correctness\*\*: Tag every finding \[critical\]/.test(srM) && srM.includes("**performance** (advice only, never blocks)"),
+check(/\*\*correctness\*\*: Tag every finding \[critical\]/.test(srM) && /\*\*design\*\*: Tag \[blocking\] only/.test(srM),
   "the rules give implementers what each code reviewer blocks on");
 
 // ---------- N. /workflow-gates:setup (setup-project.mjs) ----------

@@ -49,8 +49,8 @@ with any decisions to make. When it's ready, approve it:
 approve feat/invoice-export
 ```
 
-From there, agents split the work into tickets, build each one test-first, run the tests and five
-AI reviewers (correctness, security, architecture, clean code, performance), and merge to main.
+From there, agents split the work into tickets, build each one test-first, run the tests and three
+AI reviewers (correctness, security, design), and merge to main.
 You're only asked business questions. `revoke feat/invoice-export` takes an approval back.
 
 If the spec review fails 3 rounds in a row, it stops so tokens aren't spent on an endless loop.

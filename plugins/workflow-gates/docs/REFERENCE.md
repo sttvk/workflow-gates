@@ -275,9 +275,9 @@ says so. Each reviewer is logged as it starts, so the dashboard names it while i
 |---|---|---|
 | correctness | Sonnet | `[critical]`: fails the ticket's purpose, real harm, data loss |
 | security | Opus | confirmed high or critical vulnerabilities |
-| architecture | Sonnet | breaking something CLAUDE.md, the project docs or `docs/decisions/` state (quoted) |
-| clean-code | Sonnet | duplication that must stay in sync, misleading names, dead code, a Must rule in CLAUDE.md |
-| performance | Sonnet | nothing: advice only (`advisory: true`) |
+| design | Sonnet | breaking something CLAUDE.md, the project docs or `docs/decisions/` state (quoted); duplication that must stay in sync, misleading names, dead code, mixed-up jobs, a Must rule in CLAUDE.md |
+
+A reviewer marked `advisory: true` gives advice only and never blocks; none is by default.
 
 - **Specs** get an Opus spec reviewer plus the four design reviewers in `review.specReviewers`.
   Small-change notes get only a Sonnet note reviewer. Tickets get an Opus tickets reviewer, and gate

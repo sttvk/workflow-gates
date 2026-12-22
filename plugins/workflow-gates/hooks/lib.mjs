@@ -260,25 +260,12 @@ export const DEFAULTS = {
         blocking: "the number of confirmed findings with severity high or critical",
       },
       {
-        name: "architecture", model: "sonnet", skill: null,
-        instructions: "Read the project's CLAUDE.md, its docs ({docs}) and docs/decisions/ if it exists. They describe the architecture this code must follow: where code lives, which parts may depend on which, the patterns the project uses, and its Must rules. Check that the change fits them: new code in the right place, no dependency the documents rule out, the project's existing patterns reused instead of a second way of doing the same thing, and no recorded decision silently reversed. Folder layout and import rules from .claude/workflow.json are already checked by a script; don't repeat them. If the documents say nothing about something, it is not a finding.",
-        focus: "fit with the documented architecture, patterns, decisions and Must rules",
-        rating: "Tag [blocking] only a finding that breaks something the documents state, and quote the line you rely on. Everything else is [advisory].",
+        // Fit with the documented architecture, and readability: one reviewer for both.
+        name: "design", model: "sonnet", skill: null,
+        instructions: "Read the project's CLAUDE.md, its docs ({docs}) and docs/decisions/ if it exists. They describe the architecture this code must follow and its conventions. Check two things. Fit: new code in the right place, no dependency the documents rule out, the project's existing patterns reused instead of a second way of doing the same thing, and no recorded decision silently reversed. Folder layout and import rules from .claude/workflow.json are already checked by a script; don't repeat them. If the documents say nothing about something, it is not a finding. Readability: how easy the change is to read and to change safely, against CLAUDE.md and the code around it.",
+        focus: "fit with the documented architecture, patterns, decisions and Must rules; readability, duplication, naming and the project's conventions",
+        rating: "Tag [blocking] only: a finding that breaks something the documents state (quote the line you rely on); logic duplicated where the copies must stay in sync; names that say something different from what the code does; dead or commented-out code left behind; a function or file that mixes unrelated jobs so changing one risks the others; and breaking a Must rule in CLAUDE.md. Everything else (style preferences, anything a linter or formatter covers, small naming choices) is [advisory]. Only [blocking] holds up the merge.",
         blocking: "the number of [blocking] findings",
-      },
-      {
-        name: "clean-code", model: "sonnet", skill: null,
-        instructions: "Review how easy this change is to read and to change safely, against the conventions in the project's CLAUDE.md and the code around it. Tag [blocking]: logic duplicated where the copies must stay in sync; names that say something different from what the code does; dead or commented-out code left behind; a function or file that mixes unrelated jobs so changing one risks the others; and breaking a Must rule in CLAUDE.md. Style preferences, anything a linter or formatter covers, and small naming choices are [advisory].",
-        focus: "readability, duplication, naming and the project's conventions",
-        rating: "Tag every finding [blocking] or [advisory] as described. Only [blocking] holds up the merge.",
-        blocking: "the number of [blocking] findings",
-      },
-      {
-        name: "performance", model: "sonnet", skill: null, advisory: true,
-        instructions: "Look for performance problems this change introduces at the scale the project's docs ({docs}) describe: queries or API calls inside loops (N+1), loading whole tables or lists without a limit or pagination, work repeated on every request that could be done once, blocking calls on hot paths, unbounded memory growth, and new queries without a fitting index. Say how often the code runs and what it costs, with numbers where you can.",
-        focus: "performance at the project's expected scale",
-        rating: "Tag each finding [major] (slow or costly at the expected scale) or [minor]. Your findings are advice for the implementer; they don't block the merge.",
-        blocking: "the number of [major] findings",
       },
     ],
     // Design reviewers for a feature's spec, run beside the spec reviewer (review.plan.spec) by

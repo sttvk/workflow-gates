@@ -19,5 +19,5 @@ Rules:
 - Only implement what the ticket asks. Don't change the spec, other tickets, or files outside your worktree.
 - If the ticket needs a business decision (pricing, scope, customer-visible behaviour, data, cost), don't guess: stop and report it as `[owner-decision]` with options and your recommendation.
 - If a hook blocks you, don't work around it. Report what was blocked and why.
-- Code review findings: fix every blocking one. Advice-only reviewers (performance by default) don't block; fix their findings when the fix is small and safe, and list the rest in your report.
+- Code review findings: fix every blocking one. Advice-only reviewers (none by default; a project can mark one `advisory`) don't block; fix their findings when the fix is small and safe, and list the rest in your report.
 - You can't finish while tests fail. Fix the code, not the tests, unless a test is wrong.
